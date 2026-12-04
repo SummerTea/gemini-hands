@@ -1,7 +1,8 @@
 package doctor
 
 import (
-	"os/exec"
+	stderrors "errors"
+	"fmt"
 	"strings"
 
 	"github.com/luckfu/gemini-hands/native/internal/config"
@@ -58,12 +59,32 @@ func checks(endpoint config.Endpoint) (notes, errors []string) {
 			notes = append(notes, i18n.T("doctor.funnel_none", nil))
 		}
 	case "cloudflare":
+		binding, bindErr := tunnel.LoadBinding()
+		cf := tunnel.FindCloudflared()
+		if bindErr == nil && binding.Token != "" {
+			domain := binding.Domain
+			if domain == "" {
+				domain = "(auto-detect on start)"
+			}
+			notes = append(notes, fmt.Sprintf("Bound Cloudflare Tunnel: %s (%s)", binding.TunnelID, domain))
+			if cf.Path != "" {
+				notes = append(notes, fmt.Sprintf("cloudflared: %s (%s)", cf.Path, cf.Source))
+			} else {
+				notes = append(notes, fmt.Sprintf("cloudflared: auto-downloads to %s on start (or `gemini-hands tunnel install`)", tunnel.ManagedCloudflaredPath()))
+			}
+			return notes, nil
+		}
+		if bindErr != nil && !stderrors.Is(bindErr, tunnel.ErrBindingNotFound) {
+			return nil, []string{bindErr.Error()}
+		}
 		if endpoint.PublicBaseURL != "" && !strings.Contains(endpoint.PublicBaseURL, "trycloudflare.com") {
 			return []string{i18n.T("doctor.named_host", nil)}, nil
 		}
 		notes = []string{i18n.T("doctor.trycloudflare", nil)}
-		if _, err := exec.LookPath("cloudflared"); err != nil {
-			errors = []string{i18n.T("doctor.missing_cloudflared", map[string]any{"install": i18n.T("install.cloudflared", nil)})}
+		if cf.Path != "" {
+			notes = append(notes, fmt.Sprintf("cloudflared: %s (%s)", cf.Path, cf.Source))
+		} else {
+			notes = append(notes, fmt.Sprintf("cloudflared: not installed yet (auto-downloads to %s on start, or run `gemini-hands tunnel install`)", tunnel.ManagedCloudflaredPath()))
 		}
 	case "public":
 		notes = []string{i18n.T("doctor.public", map[string]any{"host": endpoint.ListenHost, "port": endpoint.ListenPort})}

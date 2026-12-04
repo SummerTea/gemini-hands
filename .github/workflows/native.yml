@@ -64,6 +64,10 @@ jobs:
           go-version: "1.26.11"
           cache-dependency-path: native/go.sum
 
+      - name: Fetch cloudflared for embedding
+        working-directory: native
+        run: ./scripts/fetch-cloudflared.sh "${{ matrix.goos }}" "${{ matrix.goarch }}"
+
       - name: Build a static binary
         working-directory: native
         env:
@@ -79,6 +83,7 @@ jobs:
             version="dev-${GITHUB_SHA::7}"
           fi
           go build -trimpath \
+            -tags embed_cloudflared \
             -ldflags "-s -w -X github.com/luckfu/gemini-hands/native/internal/version.Version=${version}" \
             -o "../dist/${{ matrix.artifact }}" \
             ./cmd/gemini-hands

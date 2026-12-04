@@ -223,11 +223,35 @@ Gemini Hands 始终只监听本机（`public` 听 `0.0.0.0`）。远程接法把
 
 ### cloudflare
 
-1. 安装 `cloudflared` 并保证在 `PATH` 里（[下载](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)）。
-2. 选 Cloudflare，https 地址**留空**。
-3. 启动时开通 `*.trycloudflare.com`。不需要 Cloudflare 账号。找不到命令会打印说明并退出，不会代为安装。
-4. 网页版 Gemini 必须用**这次启动打印的**主机名。
-5. 已有固定域名时，把 `https://space.你的域名` 写入配置，服务不会再开 trycloudflare。
+支持两种用法（Go 原生发布版已内嵌 `cloudflared`；本地源码构建在未安装 `cloudflared` 时会自动下载校验并托管到 `~/.gemini-hands/bin/cloudflared`）：
+
+#### 方式一：使用自己的域名 + Cloudflare Tunnel Token（固定公网地址，推荐）
+
+1. 在 [Cloudflare Zero Trust 控制台](https://one.dash.cloudflare.com/)（**Networks → Tunnels**）新建隧道，配置一条 **Public Hostname**（例如 `mcp.你的域名` → `http://127.0.0.1:7676`），复制隧道 Token。
+2. 在命令行绑定 Key（保存至 `~/.gemini-hands/tunnel.json`，权限 `0600`；若云端只配置了一条 Public Hostname，`--domain` 可省略并在启动时自动识别）：
+
+   ```bash
+   gemini-hands tunnel bind --token <CF_TUNNEL_TOKEN>
+   # 可选：在保留 OAuth 2.1 + 主人密码的同时，额外生成静态 Bearer Token 给通用 MCP 客户端
+   gemini-hands tunnel bind --token <CF_TUNNEL_TOKEN> --generate-bearer-token
+   ```
+
+3. 一键启动本机 MCP HTTP 服务 + Cloudflare 命名隧道：
+
+   ```bash
+   gemini-hands tunnel start --workspace /abs/path/to/project
+   # 若所处网络 UDP/QUIC 受限或丢包，可强制走 TCP 443 的 HTTP/2 并按需指定代理：
+   gemini-hands tunnel start --protocol http2 --proxy http://127.0.0.1:7890
+   ```
+
+   如果本机 MCP 服务已经在跑，只想单独挂隧道，可加 `--proxy-only`。也支持标准环境变量 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY`（以及 `GEMINI_HANDS_TUNNEL_PROTOCOL`、`GEMINI_HANDS_TUNNEL_PROXY`）。常用运维命令：`gemini-hands tunnel status`、`stop`、`unbind`、`install`。
+
+#### 方式二：临时隧道（`*.trycloudflare.com`，免账号）
+
+1. 如果没有绑定过 Token（也不传 `--token`，或显式加 `--quick`），直接运行 `gemini-hands tunnel start` 会自动使用免费的 `*.trycloudflare.com` 临时隧道。
+2. 也可以通过 `serve` 使用：选 Cloudflare（`gemini-hands init --connect cloudflare`），https 地址**留空**且未绑定命名隧道 Token。
+3. 网页版 Gemini 必须使用**本次启动打印的**主机名。
+4. 若你已在外部手动运行了命名隧道，把 `https://space.你的域名` 写入配置后，服务不会再重复拉起 `cloudflared`。
 
 ### public
 
@@ -270,6 +294,7 @@ gemini-hands url             打印网页版 Gemini 要填的 MCP 地址
 gemini-hands serve           按配置启动。没有配置就先打开界面
 gemini-hands serve --setup   先改配置再启动
 gemini-hands serve --stdio   同 stdio
+gemini-hands tunnel …        绑定并运行 Cloudflare 命名隧道（bind / start / status / stop / unbind / install）
 gemini-hands stop            停掉正在跑的 HTTP
 gemini-hands doctor          检查接法、地址、隧道
 gemini-hands status          同 doctor

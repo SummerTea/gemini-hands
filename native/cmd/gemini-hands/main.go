@@ -61,6 +61,8 @@ func main() {
 		os.Exit(runURL())
 	case "stop":
 		os.Exit(runStop())
+	case "tunnel":
+		os.Exit(runTunnel(os.Args[2:]))
 	case "config":
 		os.Exit(runConfig(os.Args[2:]))
 	case "version", "--version", "-version":
@@ -86,6 +88,9 @@ func runHelp(args []string, out io.Writer) int {
 			return 0
 		case "init":
 			_ = runInitWithOutput([]string{"-h"}, out)
+			return 0
+		case "tunnel":
+			tunnelUsage(out)
 			return 0
 		case "config":
 			fmt.Fprintln(out, "Usage: gemini-hands config [show|path|set <key=value ...>]")
@@ -210,6 +215,10 @@ func runPassword() int {
 }
 
 func runURL() int {
+	if live := tunnel.LiveState(); live != nil && strings.TrimSpace(live.PublicURL) != "" {
+		fmt.Println(strings.TrimRight(live.PublicURL, "/") + "/mcp")
+		return 0
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -556,6 +565,12 @@ func serveConfig(cfg config.Config, auditPath string, disableSandbox bool, sandb
 	}
 	if tunnel.NeedsFunnel(cfg) {
 		fmt.Println(i18n.T("cli.opening_funnel", nil))
+	} else if cfg.Connect == "cloudflare" {
+		if binding, bErr := tunnel.LoadBinding(); bErr == nil && binding.Token != "" {
+			fmt.Println(i18n.T("cli.opening_named_tunnel", nil))
+		} else if tunnel.NeedsAutoTunnel(cfg) {
+			fmt.Println(i18n.T("cli.opening_tunnel", nil))
+		}
 	} else if tunnel.NeedsAutoTunnel(cfg) {
 		fmt.Println(i18n.T("cli.opening_tunnel", nil))
 	}
@@ -570,7 +585,13 @@ func serveConfig(cfg config.Config, auditPath string, disableSandbox bool, sandb
 		return 1
 	}
 	cfg = next
+	if handle != nil && handle.Warning != "" {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", handle.Warning)
+	}
 	if err := instance.Record(cfg); err != nil {
+		if handle != nil {
+			handle.Close()
+		}
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -590,25 +611,60 @@ func serveConfig(cfg config.Config, auditPath string, disableSandbox bool, sandb
 	if len(endpoint.MCPURLs) > 0 {
 		mcpURL = endpoint.MCPURLs[len(endpoint.MCPURLs)-1]
 	}
+	bearerToken := strings.TrimSpace(os.Getenv("GEMINI_HANDS_BEARER_TOKEN"))
+	if bearerToken == "" && cfg.Connect == "cloudflare" {
+		if binding, bErr := tunnel.LoadBinding(); bErr == nil {
+			bearerToken = binding.BearerToken
+		}
+	}
 	fmt.Println(i18n.T("cli.listening", map[string]any{"host": endpoint.ListenHost, "port": endpoint.ListenPort}))
 	fmt.Println(strings.Join(setup.ClientLines(cfg), "\n"))
 	printPassword()
-	fmt.Println(formatHTTPStartupConfig(rt.Root(), rt.SandboxMode(), auditPath, mcpURL, rt.SandboxReadOnly()...))
+	if bearerToken != "" {
+		fmt.Println(formatHTTPStartupWithBearer(rt.Root(), rt.SandboxMode(), auditPath, mcpURL, bearerToken))
+	} else {
+		fmt.Println(formatHTTPStartupConfig(rt.Root(), rt.SandboxMode(), auditPath, mcpURL, rt.SandboxReadOnly()...))
+	}
 	owner, _ := auth.LoadOwnerToken()
 	handler := server.HandlerWith(rt, server.Options{
 		Connect: cfg.Connect, PublicBase: cfg.PublicBaseURL, ListenHost: endpoint.ListenHost,
-		ListenPort: endpoint.ListenPort, OwnerToken: owner, Workspace: cfg.Workspace,
+		ListenPort: endpoint.ListenPort, OwnerToken: owner, BearerToken: bearerToken, Workspace: cfg.Workspace,
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if handle != nil {
 		defer handle.Close()
 	}
-	if err := server.Listen(ctx, rt, handler, endpoint.ListenHost, endpoint.ListenPort); err != nil {
+	serverCtx, cancelServer := context.WithCancel(ctx)
+	defer cancelServer()
+	tunnelFailed := make(chan error, 1)
+	if handle != nil && handle.Done() != nil {
+		go func() {
+			select {
+			case waitErr, ok := <-handle.Done():
+				if ok && ctx.Err() == nil {
+					tunnelFailed <- waitErr
+					cancelServer()
+				}
+			case <-serverCtx.Done():
+			}
+		}()
+	}
+	if err := server.Listen(serverCtx, rt, handler, endpoint.ListenHost, endpoint.ListenPort); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	return 0
+	select {
+	case waitErr := <-tunnelFailed:
+		if waitErr != nil {
+			fmt.Fprintf(os.Stderr, "cloudflared exited unexpectedly: %v\n", waitErr)
+		} else {
+			fmt.Fprintln(os.Stderr, "cloudflared exited unexpectedly")
+		}
+		return 1
+	default:
+		return 0
+	}
 }
 
 func serveStdio(cfg config.Config, auditPath string, disableSandbox bool, sandboxRO []string) int {

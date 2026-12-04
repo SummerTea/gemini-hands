@@ -2,12 +2,18 @@ package tunnel
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/luckfu/gemini-hands/native/internal/config"
@@ -23,10 +29,33 @@ var (
 	}
 )
 
-// Handle is a quick-tunnel process.
+// Handle is a managed cloudflared tunnel process.
 type Handle struct {
-	URL string
-	cmd *exec.Cmd
+	URL        string
+	TargetPort int
+	Warning    string
+	Rules      []IngressRule
+	Binary     CloudflaredInfo
+
+	cmd       *exec.Cmd
+	done      chan error
+	closeOnce sync.Once
+}
+
+// Done returns a channel closed when the tunnel process exits (with its Wait error, if any).
+func (h *Handle) Done() <-chan error {
+	if h == nil {
+		return nil
+	}
+	return h.done
+}
+
+// PID returns the underlying cloudflared PID, or 0 if unavailable.
+func (h *Handle) PID() int {
+	if h == nil || h.cmd == nil || h.cmd.Process == nil {
+		return 0
+	}
+	return h.cmd.Process.Pid
 }
 
 // Close stops the tunnel process.
@@ -34,23 +63,45 @@ func (h *Handle) Close() {
 	if h == nil || h.cmd == nil || h.cmd.Process == nil {
 		return
 	}
-	_ = h.cmd.Process.Signal(os.Interrupt)
-	done := make(chan struct{})
-	go func() {
-		_, _ = h.cmd.Process.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		_ = h.cmd.Process.Kill()
-	}
+	h.closeOnce.Do(func() {
+		if err := h.cmd.Process.Signal(os.Interrupt); err != nil {
+			_ = h.cmd.Process.Kill()
+		}
+		if h.done != nil {
+			select {
+			case <-h.done:
+			case <-time.After(5 * time.Second):
+				_ = h.cmd.Process.Kill()
+				select {
+				case <-h.done:
+				case <-time.After(1 * time.Second):
+				}
+			}
+			return
+		}
+		done := make(chan struct{})
+		go func() {
+			_, _ = h.cmd.Process.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = h.cmd.Process.Kill()
+		}
+	})
 }
 
-// TryCloudflareURL extracts a quick-tunnel hostname.
+// TryCloudflareURL extracts a quick-tunnel URL while ignoring reserved API/marketing subdomains.
 func TryCloudflareURL(text string) string {
-	found := tryCloudflare.FindString(text)
-	return found
+	for _, match := range tryCloudflare.FindAllString(text, -1) {
+		lower := strings.ToLower(match)
+		if lower == "https://api.trycloudflare.com" || lower == "https://www.trycloudflare.com" {
+			continue
+		}
+		return lower
+	}
+	return ""
 }
 
 // Named reports whether url is a stable hostname rather than trycloudflare.
@@ -114,8 +165,8 @@ func RequireTools(cfg config.Config) error {
 		return &config.Error{Msg: i18n.T("err.no_tailscale", map[string]any{"install": i18n.T("install.tailscale", nil)})}
 	}
 	if NeedsAutoTunnel(cfg) {
-		if _, err := exec.LookPath("cloudflared"); err != nil {
-			return &config.Error{Msg: i18n.T("err.no_cloudflared", map[string]any{"install": i18n.T("install.cloudflared", nil)})}
+		if envPath := strings.TrimSpace(os.Getenv("GEMINI_HANDS_CLOUDFLARED")); envPath != "" && !isRegularFile(envPath) {
+			return &config.Error{Msg: "GEMINI_HANDS_CLOUDFLARED points to missing file: " + envPath}
 		}
 	}
 	return nil
@@ -230,58 +281,202 @@ func funnelFailed(detail string) string {
 	return i18n.T("err.funnel_failed_plain", nil)
 }
 
+// QuickTunnelOptions configures StartQuickTunnelWithOptions.
+type QuickTunnelOptions struct {
+	Port      int
+	Binary    string
+	Protocol  string
+	ProxyURL  string
+	Timeout   time.Duration
+	LogPath   string
+	StatusOut io.Writer
+}
+
 // StartQuickTunnel runs cloudflared until a trycloudflare URL appears.
 func StartQuickTunnel(port int) (*Handle, error) {
-	path, err := exec.LookPath("cloudflared")
-	if err != nil {
-		return nil, &config.Error{Msg: i18n.T("err.no_cloudflared", map[string]any{"install": i18n.T("install.cloudflared", nil)})}
+	return StartQuickTunnelWithOptions(context.Background(), QuickTunnelOptions{
+		Port:      port,
+		Protocol:  strings.TrimSpace(os.Getenv("GEMINI_HANDS_TUNNEL_PROTOCOL")),
+		ProxyURL:  strings.TrimSpace(os.Getenv("GEMINI_HANDS_TUNNEL_PROXY")),
+		StatusOut: os.Stdout,
+	})
+}
+
+// StartQuickTunnelWithOptions runs `cloudflared tunnel --url ... --no-autoupdate` with protocol
+// and proxy support until a trycloudflare.com URL appears, draining output continuously until EOF.
+func StartQuickTunnelWithOptions(ctx context.Context, opts QuickTunnelOptions) (*Handle, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	_ = os.MkdirAll(config.Dir(), 0o700)
-	logPath := config.Dir() + "/cloudflared.log"
-	cmd := exec.Command(path, "tunnel", "--url", "http://127.0.0.1:"+itoa(port), "--no-autoupdate")
+	if opts.Port < 1 || opts.Port > 65535 {
+		return nil, &config.Error{Msg: fmt.Sprintf("port must be from 1 to 65535, got %d", opts.Port)}
+	}
+	protocol, err := NormalizeProtocol(opts.Protocol)
+	if err != nil {
+		return nil, err
+	}
+	proxyURL, err := NormalizeProxyURL(opts.ProxyURL)
+	if err != nil {
+		return nil, err
+	}
+
+	var binInfo CloudflaredInfo
+	if strings.TrimSpace(opts.Binary) != "" {
+		binInfo = CloudflaredInfo{Path: opts.Binary, Source: "explicit"}
+	} else {
+		var ensureErr error
+		binInfo, ensureErr = EnsureCloudflared(ctx, EnsureOptions{
+			AutoDownload: true,
+			ProxyURL:     proxyURL,
+			StatusOut:    opts.StatusOut,
+		})
+		if ensureErr != nil {
+			return nil, ensureErr
+		}
+	}
+
+	logPath := strings.TrimSpace(opts.LogPath)
+	if logPath == "" {
+		logPath = filepath.Join(config.Dir(), "cloudflared.log")
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		return nil, err
+	}
+
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 45 * time.Second
+	}
+
+	args := []string{"tunnel", "--url", "http://127.0.0.1:" + itoa(opts.Port), "--no-autoupdate"}
+	if protocol != "" {
+		args = append(args, "--protocol", protocol)
+	}
+	cmd := exec.Command(binInfo.Path, args...)
+	cmd.Env = applyProxyEnv(os.Environ(), proxyURL)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
 	}
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, &config.Error{Msg: fmt.Sprintf("failed to start cloudflared (%s): %v", binInfo.Path, err)}
 	}
-	found := make(chan string, 1)
+
+	type quickEvent struct {
+		url     string
+		lastErr string
+		exited  bool
+		exitErr error
+	}
+
+	events := make(chan quickEvent, 16)
+	readDone := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		log, _ := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		defer close(readDone)
+		logFile, _ := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		defer func() {
-			if log != nil {
-				_ = log.Close()
+			if logFile != nil {
+				_ = logFile.Close()
 			}
 		}()
+		sent := false
 		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for sc.Scan() {
 			line := sc.Text()
-			if log != nil {
-				_, _ = log.WriteString(line + "\n")
+			if logFile != nil {
+				_, _ = logFile.WriteString(line + "\n")
 			}
-			if url := TryCloudflareURL(line); url != "" {
+			if !sent {
+				if url := TryCloudflareURL(line); url != "" {
+					events <- quickEvent{url: url}
+					sent = true
+					continue
+				}
+			}
+			if isTunnelErrorLine(line) {
 				select {
-				case found <- url:
+				case events <- quickEvent{lastErr: sanitizeLogLine(line, "")}:
 				default:
 				}
-				return
 			}
 		}
-		found <- ""
 	}()
-	select {
-	case url := <-found:
-		if url == "" {
-			_ = cmd.Process.Kill()
-			return nil, &config.Error{Msg: i18n.T("err.no_trycloudflare", nil)}
+	go func() {
+		<-readDone
+		waitErr := cmd.Wait()
+		done <- waitErr
+		close(done)
+		select {
+		case events <- quickEvent{exited: true, exitErr: waitErr}:
+		default:
 		}
-		return &Handle{URL: url, cmd: cmd}, nil
-	case <-time.After(45 * time.Second):
-		_ = cmd.Process.Kill()
-		return nil, &config.Error{Msg: i18n.T("err.tunnel_timeout", nil)}
+	}()
+
+	handle := &Handle{
+		TargetPort: opts.Port,
+		cmd:        cmd,
+		done:       done,
+		Binary:     binInfo,
 	}
+
+	effectiveProxy := proxyURL
+	if effectiveProxy == "" {
+		effectiveProxy, _ = ResolveEnvProxy()
+	}
+	if protocol == "quic" && isHTTPProxyURL(effectiveProxy) {
+		handle.Warning = "protocol=quic typically does not traverse HTTP/HTTPS proxies; consider --protocol http2 if connection fails"
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	lastErr := ""
+	for {
+		select {
+		case <-ctx.Done():
+			handle.Close()
+			return nil, ctx.Err()
+		case <-timer.C:
+			handle.Close()
+			if lastErr != "" {
+				return nil, &config.Error{Msg: i18n.T("err.tunnel_timeout", nil) + " (" + lastErr + ")"}
+			}
+			return nil, &config.Error{Msg: i18n.T("err.tunnel_timeout", nil)}
+		case ev := <-events:
+			if ev.lastErr != "" {
+				lastErr = ev.lastErr
+			}
+			if ev.url != "" {
+				handle.URL = ev.url
+				return handle, nil
+			}
+			if ev.exited {
+				handle.Close()
+				if lastErr != "" {
+					return nil, &config.Error{Msg: fmt.Sprintf("%s (%s)", i18n.T("err.no_trycloudflare", nil), lastErr)}
+				}
+				return nil, &config.Error{Msg: i18n.T("err.no_trycloudflare", nil)}
+			}
+		}
+	}
+}
+
+// CheckExactPort verifies that host:port is not occupied by another process before binding a Named Tunnel.
+func CheckExactPort(host string, port int) error {
+	if pid := instance.ListenerPID(port); pid != 0 && pid != os.Getpid() && instance.IsOurs(pid) {
+		return &instance.AlreadyRunning{Live: instance.Live{PID: pid, ListenHost: host, ListenPort: port, MCPURLs: []string{"http://127.0.0.1:" + itoa(port) + "/mcp"}}}
+	}
+	ln, err := net.Listen("tcp", host+":"+itoa(port))
+	if err != nil {
+		return &config.Error{
+			Msg: i18n.T("err.named_port_busy", map[string]any{"host": host, "port": port}),
+		}
+	}
+	_ = ln.Close()
+	return nil
 }
 
 // Prepare checks tools and opens a tunnel or funnel. The caller listens on the returned port.
@@ -292,6 +487,71 @@ func Prepare(cfg config.Config) (config.Config, *Handle, error) {
 	if live := instance.Find(&cfg); live != nil && live.PID != os.Getpid() {
 		return cfg, nil, &instance.AlreadyRunning{Live: *live}
 	}
+
+	if cfg.Connect == "cloudflare" {
+		binding, bindErr := LoadBinding()
+		if bindErr != nil && !errors.Is(bindErr, ErrBindingNotFound) {
+			return cfg, nil, bindErr
+		}
+		if bindErr == nil && binding.Token != "" {
+			prefDomain := cfg.PublicBaseURL
+			if prefDomain == "" {
+				prefDomain = binding.Domain
+			}
+			prefPort := cfg.ListenPort
+			if prefPort == 0 && binding.Port > 0 {
+				prefPort = binding.Port
+			}
+			protocol := strings.TrimSpace(os.Getenv("GEMINI_HANDS_TUNNEL_PROTOCOL"))
+			if protocol == "" {
+				protocol = binding.Protocol
+			}
+			proxyURL := strings.TrimSpace(os.Getenv("GEMINI_HANDS_TUNNEL_PROXY"))
+			if proxyURL == "" {
+				proxyURL = binding.Proxy
+			}
+			opened, err := StartNamedTunnel(context.Background(), NamedTunnelOptions{
+				Token:           binding.Token,
+				PreferredDomain: prefDomain,
+				PreferredPort:   prefPort,
+				Protocol:        protocol,
+				ProxyURL:        proxyURL,
+				StatusOut:       os.Stdout,
+			})
+			if err != nil {
+				return cfg, nil, err
+			}
+			finalPort := cfg.ListenPort
+			if finalPort == config.DefaultPort && binding.Port == 0 && opened.TargetPort > 0 {
+				finalPort = opened.TargetPort
+			} else if finalPort == 0 {
+				if binding.Port > 0 {
+					finalPort = binding.Port
+				} else if opened.TargetPort > 0 {
+					finalPort = opened.TargetPort
+				} else {
+					finalPort = config.DefaultPort
+				}
+			}
+			if err := CheckExactPort(listenHost(cfg), finalPort); err != nil {
+				opened.Close()
+				return cfg, nil, err
+			}
+			normalized, err := normalize(opened.URL)
+			if err != nil {
+				opened.Close()
+				return cfg, nil, err
+			}
+			cfg.ListenPort = finalPort
+			cfg.PublicBaseURL = normalized
+			if _, err := config.Write(cfg); err != nil {
+				opened.Close()
+				return cfg, nil, err
+			}
+			return cfg, opened, nil
+		}
+	}
+
 	port, holder, err := claimPort(listenHost(cfg), cfg.ListenPort)
 	if err != nil {
 		return cfg, nil, err
@@ -351,6 +611,11 @@ func listenHost(cfg config.Config) string {
 		return "0.0.0.0"
 	}
 	return "127.0.0.1"
+}
+
+// ClaimPort finds a free TCP port starting at preferred (within 30 ports), returning the port and any holder description.
+func ClaimPort(host string, preferred int) (int, string, error) {
+	return claimPort(host, preferred)
 }
 
 func claimPort(host string, preferred int) (int, string, error) {

@@ -223,11 +223,35 @@ For clients on this computer. No OAuth. Use it for the Gemini app, debugging, or
 
 ### cloudflare
 
-1. Install `cloudflared` and keep it on `PATH` ([downloads](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)).
-2. Choose Cloudflare and **leave the HTTPS URL empty**.
-3. On start, `cloudflared` opens a `*.trycloudflare.com` tunnel. No Cloudflare account. If the binary is missing, `serve` prints install notes and exits — it will not install it for you.
-4. Gemini on the web must use the hostname printed **this** start.
-5. If you already have a named host, put `https://space.your.domain` in config and the server will not open trycloudflare.
+Two modes are supported (in the Go native binary, `cloudflared` is bundled into release binaries and auto-downloaded to `~/.gemini-hands/bin/cloudflared` during local development if not already on `PATH`):
+
+#### Option A: Named Tunnel with your own domain & token (Recommended for stable URLs)
+
+1. Create a Tunnel in [Cloudflare Zero Trust](https://one.dash.cloudflare.com/) (**Networks → Tunnels**), configure a **Public Hostname** (e.g., `mcp.your.domain` → `http://127.0.0.1:7676`), and copy the tunnel token.
+2. Bind the token once (saved to `~/.gemini-hands/tunnel.json` with `0600` permissions; `--domain` is optional if the tunnel has one Public Hostname configured):
+
+   ```bash
+   gemini-hands tunnel bind --token <CF_TUNNEL_TOKEN>
+   # Optional: also generate a static Bearer token for standard MCP clients alongside OAuth 2.1
+   gemini-hands tunnel bind --token <CF_TUNNEL_TOKEN> --generate-bearer-token
+   ```
+
+3. Start the local MCP HTTP server and Cloudflare Named Tunnel together:
+
+   ```bash
+   gemini-hands tunnel start --workspace /abs/path/to/project
+   # If UDP/QUIC is blocked or unstable, force HTTP/2 over TCP 443 and/or use a proxy:
+   gemini-hands tunnel start --protocol http2 --proxy http://127.0.0.1:7890
+   ```
+
+   Or attach only the tunnel to an already-running local MCP HTTP server with `gemini-hands tunnel start --proxy-only`. Standard `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` env vars (plus `GEMINI_HANDS_TUNNEL_PROTOCOL` and `GEMINI_HANDS_TUNNEL_PROXY`) are also honored. Manage it anytime via `gemini-hands tunnel status`, `stop`, `unbind`, and `install`.
+
+#### Option B: Quick Tunnel (`*.trycloudflare.com`, zero account)
+
+1. Without binding a token (or passing `--quick`), `gemini-hands tunnel start` automatically opens a temporary `*.trycloudflare.com` quick tunnel (no Cloudflare account needed).
+2. Or via `serve`: choose Cloudflare (`gemini-hands init --connect cloudflare`) and **leave the HTTPS URL empty** (with no Named Tunnel bound).
+3. Gemini on the web must use the hostname printed **this** start.
+4. If you already run an external tunnel daemon for a named host, set `publicBaseUrl` to `https://space.your.domain` in config and `serve` will not start `cloudflared`.
 
 ### public
 
@@ -270,6 +294,7 @@ gemini-hands url             Print the MCP URL for Gemini on the web
 gemini-hands serve           Start HTTP. Opens the UI if config is missing
 gemini-hands serve --setup   Edit config, then start
 gemini-hands serve --stdio   Same as stdio
+gemini-hands tunnel …        Bind and run a Cloudflare Named Tunnel (bind / start / status / stop / unbind / install)
 gemini-hands stop            Stop the running HTTP server
 gemini-hands doctor          Check mode, URL, and tunnel
 gemini-hands status          Same as doctor

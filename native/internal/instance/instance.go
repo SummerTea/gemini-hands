@@ -84,23 +84,32 @@ func Clear(force bool) {
 	_ = os.Remove(path())
 }
 
+// Terminate sends SIGTERM, then SIGKILL if pid does not exit within 5 seconds.
+func Terminate(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	_ = signalPID(pid, sigTerm)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !Alive(pid) {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if Alive(pid) {
+		_ = signalPID(pid, sigKill)
+	}
+	return true
+}
+
 // Stop sends SIGTERM, then SIGKILL, to the running server.
 func Stop(cfg *config.Config) *Live {
 	live := Find(cfg)
 	if live == nil {
 		return nil
 	}
-	_ = signalPID(live.PID, sigTerm)
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if !Alive(live.PID) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if Alive(live.PID) {
-		_ = signalPID(live.PID, sigKill)
-	}
+	Terminate(live.PID)
 	Clear(true)
 	return live
 }
