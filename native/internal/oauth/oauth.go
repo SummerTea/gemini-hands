@@ -325,6 +325,25 @@ func (p *Provider) ValidAccess(token string) bool {
 	return true
 }
 
+// AccessClient returns the OAuth client id of a current access token.
+// Static bearer tokens are not access tokens and return false.
+func (p *Provider) AccessClient(token string) (string, bool) {
+	if p == nil || token == "" {
+		return "", false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	found := p.access[token]
+	if found == nil || found.ClientID == "" {
+		return "", false
+	}
+	if found.ExpiresAt < time.Now().Unix() {
+		delete(p.access, token)
+		return "", false
+	}
+	return found.ClientID, true
+}
+
 // Client returns a registered client.
 func (p *Provider) Client(id string) (Client, bool) {
 	p.mu.Lock()

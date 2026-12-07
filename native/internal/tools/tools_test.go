@@ -1,9 +1,16 @@
 package tools
 
 import (
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/luckfu/gemini-hands/native/internal/runtime"
 )
 
 func TestCapToolOutputPreservesUTF8(t *testing.T) {
@@ -46,5 +53,70 @@ func TestGuideTextModes(t *testing.T) {
 	}
 	if got := guideTextFor("seatbelt", true); !strings.Contains(got, "Seatbelt") || !strings.Contains(got, "YOLO mode is active") || strings.Contains(got, "retried with Confirm") {
 		t.Fatalf("unexpected YOLO seatbelt guide: %s", got)
+	}
+	if got := guideText("none"); !strings.Contains(got, "same client share those claims") || !strings.Contains(got, "Local and stdio") {
+		t.Fatalf("guide missing oauth claim sharing: %s", got)
+	}
+}
+
+func TestClaimOwnerFromBearerToken(t *testing.T) {
+	rt := runtime.New(1000, t.TempDir())
+	if got := claimOwner(rt, bearerRequest("good")); got != "" {
+		t.Fatalf("lookup unset should not share, got %q", got)
+	}
+	rt.SetClaimOwnerLookup(func(token string) string {
+		if token == "good" {
+			return "client:gemini"
+		}
+		return ""
+	})
+	if got := claimOwner(rt, bearerRequest("good")); got != "client:gemini" {
+		t.Fatalf("owner %q", got)
+	}
+	if got := claimOwner(rt, bearerRequest("other")); got != "" {
+		t.Fatalf("unknown token owner %q", got)
+	}
+	if got := claimOwner(rt, &mcp.CallToolRequest{}); got != "" {
+		t.Fatalf("missing extra owner %q", got)
+	}
+	if got := claimOwner(rt, nil); got != "" {
+		t.Fatalf("nil request owner %q", got)
+	}
+
+	root := t.TempDir()
+	rt = runtime.New(1000, root)
+	rt.SetClaimOwnerLookup(func(token string) string {
+		if token == "good" {
+			return "client:gemini"
+		}
+		return ""
+	})
+	path := filepath.Join(root, "shared.txt")
+	if _, err := WriteFile(rt, rt.Session("session-one", claimOwner(rt, bearerRequest("good"))).ID, WriteFileIn{Path: path, Content: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	later := rt.Session("session-two", claimOwner(rt, bearerRequest("good")))
+	if _, err := EditFile(rt, later.ID, EditFileIn{Path: path, Target: "a", Replacement: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || string(body) != "b" {
+		t.Fatalf("file %q err %v", body, err)
+	}
+	stranger := rt.Session("session-three", claimOwner(rt, bearerRequest("other")))
+	if _, err := WriteFile(rt, stranger.ID, WriteFileIn{Path: path, Content: "c", Overwrite: true}); err == nil || !strings.Contains(err.Error(), "claimed") {
+		t.Fatalf("different or missing owner should be blocked, got %v", err)
+	}
+	local := rt.Session("session-four")
+	if _, err := WriteFile(rt, local.ID, WriteFileIn{Path: path, Content: "d", Overwrite: true}); err == nil || !strings.Contains(err.Error(), "claimed") {
+		t.Fatalf("session without an owner should be blocked, got %v", err)
+	}
+}
+
+func bearerRequest(token string) *mcp.CallToolRequest {
+	return &mcp.CallToolRequest{
+		Extra: &mcp.RequestExtra{
+			Header: http.Header{"Authorization": []string{"Bearer " + token}},
+		},
 	}
 }

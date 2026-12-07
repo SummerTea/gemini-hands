@@ -618,6 +618,138 @@ func TestYoloModeAnnotationsAndServerInfo(t *testing.T) {
 	}
 }
 
+func TestOAuthClientSessionsShareWriteClaims(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GEMINI_HANDS_HOME", home)
+	t.Setenv("GEMINI_SPACE_HOME", "")
+	root := t.TempDir()
+	handler := HandlerWith(runtime.New(2000, root), Options{
+		Connect: "public", PublicBase: "https://space.example", ListenHost: "127.0.0.1",
+		ListenPort: 7676, OwnerToken: "owner-password-ok", Workspace: root,
+	})
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	tokenA := ownerAccessToken(t, ts.URL)
+	tokenB := ownerAccessToken(t, ts.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	first := connectMCP(t, ctx, ts.URL+"/mcp", tokenA)
+	second := connectMCP(t, ctx, ts.URL+"/mcp", tokenA)
+	path := filepath.Join(root, "shared.txt")
+	mustTool(t, ctx, first, "write_file", map[string]any{"Path": path, "Content": "a"})
+	mustTool(t, ctx, second, "edit_file", map[string]any{"Path": path, "Target": "a", "Replacement": "b"})
+	body, err := os.ReadFile(path)
+	if err != nil || string(body) != "b" {
+		t.Fatalf("shared file %q err %v", body, err)
+	}
+
+	other := connectMCP(t, ctx, ts.URL+"/mcp", tokenB)
+	denied, err := other.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "write_file",
+		Arguments: map[string]any{"Path": path, "Content": "c", "Overwrite": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if denied == nil || !denied.IsError || !strings.Contains(textOf(denied), "claimed") {
+		t.Fatalf("different oauth client should be blocked: %+v %s", denied, textOf(denied))
+	}
+	if got, _ := os.ReadFile(path); string(got) != "b" {
+		t.Fatalf("file changed to %q", got)
+	}
+}
+
+func TestStaticBearerAndLocalSessionsDoNotShareClaims(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GEMINI_HANDS_HOME", home)
+	t.Setenv("GEMINI_SPACE_HOME", "")
+	root := t.TempDir()
+	const staticToken = "static-secret-token"
+	handler := HandlerWith(runtime.New(2000, root), Options{
+		Connect: "cloudflare", PublicBase: "https://space.example", ListenHost: "127.0.0.1",
+		ListenPort: 7676, OwnerToken: "owner-password-ok", BearerToken: staticToken, Workspace: root,
+	})
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	path := filepath.Join(root, "static.txt")
+	first := connectMCP(t, ctx, ts.URL+"/mcp", staticToken)
+	second := connectMCP(t, ctx, ts.URL+"/mcp", staticToken)
+	mustTool(t, ctx, first, "write_file", map[string]any{"Path": path, "Content": "a"})
+	denied, err := second.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "write_file",
+		Arguments: map[string]any{"Path": path, "Content": "b", "Overwrite": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if denied == nil || !denied.IsError || !strings.Contains(textOf(denied), "claimed") {
+		t.Fatalf("static bearer sessions should stay isolated: %+v %s", denied, textOf(denied))
+	}
+
+	localRoot := t.TempDir()
+	local := httptest.NewServer(Handler(runtime.New(2000, localRoot), "127.0.0.1", 7676))
+	defer local.Close()
+	localPath := filepath.Join(localRoot, "local.txt")
+	alpha := connectMCP(t, ctx, local.URL+"/mcp", "")
+	beta := connectMCP(t, ctx, local.URL+"/mcp", "")
+	mustTool(t, ctx, alpha, "write_file", map[string]any{"Path": localPath, "Content": "a"})
+	localDenied, err := beta.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "write_file",
+		Arguments: map[string]any{"Path": localPath, "Content": "b", "Overwrite": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if localDenied == nil || !localDenied.IsError || !strings.Contains(textOf(localDenied), "claimed") {
+		t.Fatalf("local sessions should stay isolated: %+v %s", localDenied, textOf(localDenied))
+	}
+}
+
+func connectMCP(t *testing.T, ctx context.Context, endpoint, token string) *mcp.ClientSession {
+	t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "claim-test", Version: "0"}, nil)
+	var httpClient *http.Client
+	if token != "" {
+		httpClient = &http.Client{Transport: bearerRoundTripper{token: token}}
+	}
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             endpoint,
+		HTTPClient:           httpClient,
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func mustTool(t *testing.T, ctx context.Context, session *mcp.ClientSession, name string, args map[string]any) {
+	t.Helper()
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil || res == nil || res.IsError {
+		text := ""
+		if res != nil {
+			text = textOf(res)
+		}
+		t.Fatalf("%s: %s err %v", name, text, err)
+	}
+}
+
+type bearerRoundTripper struct {
+	token string
+}
+
+func (b bearerRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.token)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
 func textOf(result *mcp.CallToolResult) string {
 	var b strings.Builder
 	for _, item := range result.Content {

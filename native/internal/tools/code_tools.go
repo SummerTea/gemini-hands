@@ -35,8 +35,10 @@ func MountCode(server *mcp.Server, rt *runtime.Runtime, mgr *codemode.Manager) {
 			prop{"yield_time_ms", "integer", "How long to wait before returning an execution_id."},
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in executeIn) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
+		owner := claimOwner(rt, req)
 		text, err := mgr.Start(rt, sid, in.Code, yieldOf(rt, in.YieldMs), func(session, name string, args map[string]any) (string, error) {
+			rt.Session(session, owner)
 			return Dispatch(rt, session, name, args)
 		})
 		if err != nil {
@@ -54,7 +56,7 @@ func MountCode(server *mcp.Server, rt *runtime.Runtime, mgr *codemode.Manager) {
 			prop{"yield_time_ms", "integer", "How long to wait."},
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in pollIn) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
 		text, err := mgr.Poll(sid, in.ID, yieldOf(rt, in.YieldMs))
 		if err != nil {
 			recordCall(rt, sid, "poll_execution", in, "", err)
@@ -68,7 +70,7 @@ func MountCode(server *mcp.Server, rt *runtime.Runtime, mgr *codemode.Manager) {
 		Annotations: toolWriteHints(rt, "Cancel Code Mode Execution", true, false),
 		InputSchema: schema([]string{"execution_id"}, prop{"execution_id", "string", "execution_id from execute."}),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in cancelIn) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
 		text, err := mgr.Cancel(sid, in.ID)
 		if err != nil {
 			recordCall(rt, sid, "cancel_execution", in, "", err)

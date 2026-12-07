@@ -13,7 +13,7 @@ from mcp.server.mcpserver.server import MCPServer
 from gemini_hands.files import edit_file, read_file, write_file
 from gemini_hands.runtime import Runtime, refuse_destructive
 from gemini_hands.search import find_by_name, grep_search, list_dir
-from gemini_hands.tools import dispatch, mount_tools
+from gemini_hands.tools import _client_owner, dispatch, mount_tools
 
 
 class FileToolTests(unittest.TestCase):
@@ -69,6 +69,71 @@ class FileToolTests(unittest.TestCase):
                 "Path": str(path), "Target": "a", "Replacement": "b",
             }))
         self.assertEqual(path.read_text(encoding="utf-8"), "a")
+
+    def test_sessions_of_the_same_client_share_claims(self) -> None:
+        path = self.root / "shared.txt"
+        child = self.root / "proj" / "note.txt"
+        first = self.runtime.session("one", "client:gemini")
+        asyncio.run(dispatch(self.runtime, first, "write_file", {"Path": str(path), "Content": "a"}))
+        self.runtime.ensure_claim(first, self.root / "proj")
+        later = self.runtime.session("two", "client:gemini")
+        asyncio.run(dispatch(self.runtime, later, "edit_file", {
+            "Path": str(path), "Target": "a", "Replacement": "b",
+        }))
+        self.assertEqual(path.read_text(encoding="utf-8"), "b")
+        asyncio.run(dispatch(self.runtime, later, "write_file", {"Path": str(child), "Content": "child"}))
+        self.assertEqual(child.read_text(encoding="utf-8"), "child")
+        stranger = self.runtime.session("three", "client:other")
+        with self.assertRaises(ToolError) as caught:
+            asyncio.run(dispatch(self.runtime, stranger, "write_file", {
+                "Path": str(path), "Content": "c", "Overwrite": True,
+            }))
+        self.assertIn("claimed", str(caught.exception))
+        self.assertEqual(path.read_text(encoding="utf-8"), "b")
+        with self.assertRaises(ToolError):
+            asyncio.run(dispatch(self.runtime, stranger, "write_file", {"Path": str(child), "Content": "no"}))
+
+    def test_missing_owner_does_not_share_claims(self) -> None:
+        path = self.root / "solo.txt"
+        path.write_text("keep", encoding="utf-8")
+        lookalike = self.runtime.session("client:gemini")
+        self.assertEqual(lookalike.claim_owner(), "session:client:gemini")
+        self.runtime.ensure_claim(lookalike, path)
+        owned = self.runtime.session("owned", "client:gemini")
+        with self.assertRaises(ToolError) as caught:
+            self.runtime.ensure_claim(owned, path)
+        self.assertIn("claimed", str(caught.exception))
+        plain = self.runtime.session("plain")
+        self.assertEqual(plain.claim_owner(), "session:plain")
+        with self.assertRaises(ToolError):
+            self.runtime.ensure_claim(plain, path)
+        blank = self.runtime.session("blank", "  ")
+        self.assertEqual(blank.claim_owner(), "session:blank")
+        with self.assertRaises(ToolError):
+            self.runtime.ensure_claim(blank, path)
+        missing = self.runtime.session("missing", None)
+        with self.assertRaises(ToolError):
+            self.runtime.ensure_claim(missing, path)
+        empty = self.runtime.session("empty", "")
+        with self.assertRaises(ToolError):
+            self.runtime.ensure_claim(empty, path)
+        kept = self.runtime.session("kept", "client:gemini")
+        self.runtime.session("kept", None)
+        self.runtime.session("kept", "")
+        self.assertEqual(kept.claim_owner(), "client:gemini")
+
+    def test_client_owner_reads_the_oauth_client_and_ignores_local(self) -> None:
+        from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+        from mcp.server.auth.provider import AccessToken
+
+        user = AuthenticatedUser(AccessToken(token="t", client_id=" gemini-web ", scopes=["gemini-hands"]))
+        self.assertEqual(_client_owner(_OwnerCtx(_OwnerRequest(user))), "client:gemini-web")
+        self.assertIsNone(_client_owner(_OwnerCtx(_OwnerRequest(None))))
+        self.assertIsNone(_client_owner(_OwnerCtx(_OwnerRequest(object()))))
+        self.assertIsNone(_client_owner(_OwnerCtx(None)))
+        self.assertIsNone(_client_owner(_NoRequest()))
+        blank = AuthenticatedUser(AccessToken(token="t", client_id="  ", scopes=["gemini-hands"]))
+        self.assertIsNone(_client_owner(_OwnerCtx(_OwnerRequest(blank))))
 
     def test_os_errors_become_readable_tool_errors(self) -> None:
         path = self.root / "blocked.txt"
@@ -365,6 +430,24 @@ class FileToolTests(unittest.TestCase):
         started, cancelled = asyncio.run(scenario())
         self.assertEqual(started["status"], "running")
         self.assertEqual(cancelled["status"], "cancelled")
+
+
+class _OwnerRequest:
+    def __init__(self, user: object) -> None:
+        self.scope = {"user": user}
+        self.headers: dict[str, str] = {}
+
+
+class _OwnerCtx:
+    def __init__(self, request: object) -> None:
+        self.request_context = self
+        self.request = request
+
+
+class _NoRequest:
+    @property
+    def request_context(self) -> object:
+        raise LookupError("no request")
 
 
 if __name__ == "__main__":

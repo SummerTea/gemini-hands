@@ -3,6 +3,7 @@ package runtime
 
 import (
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,28 +18,31 @@ type Runtime struct {
 	HoldMs    int
 	Workspace string
 
-	mu             sync.Mutex
-	sessions       map[string]*Session
-	locks          map[string]*sync.Mutex
-	requireWeb     bool
-	approvalURL    string
-	yolo           bool
-	sandboxEnabled bool
-	sandboxHome    string
-	sandboxRO      []string
-	activity       []Activity
-	approvals      map[string]Approval
-	closers        []func()
-	auditPath      string
-	auditFileMu    sync.Mutex
+	mu               sync.Mutex
+	sessions         map[string]*Session
+	locks            map[string]*sync.Mutex
+	requireWeb       bool
+	approvalURL      string
+	yolo             bool
+	sandboxEnabled   bool
+	sandboxHome      string
+	sandboxRO        []string
+	activity         []Activity
+	approvals        map[string]Approval
+	closers          []func()
+	auditPath        string
+	auditFileMu      sync.Mutex
+	claimOwnerLookup func(token string) string
 }
 
-// Session is one MCP client. A path it writes is claimed against other sessions.
+// Session is one MCP client. A path it writes is claimed against other sessions,
+// unless those sessions belong to the same OAuth client.
 type Session struct {
 	ID       string
 	tasks    map[string]*Task
 	notices  []notice
 	claims   map[string]struct{}
+	owner    string
 	step     int
 	lastSeen time.Time
 }
@@ -175,8 +179,11 @@ func (rt *Runtime) Root() string {
 	return Canonical(rt.Workspace)
 }
 
-// Session returns the session, creating it if needed.
-func (rt *Runtime) Session(id string) *Session {
+// Session returns the session for an MCP session id, creating it when needed.
+// owner, when non-empty, names the authenticated OAuth client behind the
+// request. Sessions with the same owner share write claims. An empty owner
+// leaves claims on this session alone, which is how local and stdio behave.
+func (rt *Runtime) Session(id string, owner ...string) *Session {
 	if id == "" {
 		id = "stateless"
 	}
@@ -193,8 +200,51 @@ func (rt *Runtime) Session(id string) *Session {
 		}
 		rt.sessions[id] = found
 	}
+	if len(owner) > 0 {
+		if name := strings.TrimSpace(owner[0]); name != "" {
+			found.owner = name
+		}
+	}
 	found.lastSeen = now
 	return found
+}
+
+// SetClaimOwnerLookup registers how an OAuth access token maps to a claim owner.
+// The HTTP server sets this. Local and stdio leave it unset, so claims stay per session.
+func (rt *Runtime) SetClaimOwnerLookup(fn func(token string) string) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.claimOwnerLookup = fn
+}
+
+// ClaimOwnerForToken returns the OAuth claim owner for a bearer token.
+// It is empty when the token is not an OAuth access token, including static
+// bearer tokens and requests with no lookup registered.
+func (rt *Runtime) ClaimOwnerForToken(token string) string {
+	token = strings.TrimSpace(token)
+	if token == "" || rt == nil {
+		return ""
+	}
+	rt.mu.Lock()
+	fn := rt.claimOwnerLookup
+	rt.mu.Unlock()
+	if fn == nil {
+		return ""
+	}
+	return strings.TrimSpace(fn(token))
+}
+
+// ClaimOwner is who a write claim belongs to.
+// An OAuth client owner is returned as stored. A missing owner is namespaced
+// by session id so it cannot match a client owner or another session.
+func (s *Session) ClaimOwner() string {
+	if s == nil {
+		return ""
+	}
+	if s.owner != "" {
+		return s.owner
+	}
+	return "session:" + s.ID
 }
 
 func (rt *Runtime) dropIdle(now time.Time, keep string) {
@@ -254,12 +304,14 @@ func (rt *Runtime) WithPath(path string, fn func() error) error {
 }
 
 // EnsureClaim records path for this session, or refuses it when another session owns it or a parent or child.
+// Sessions of the same OAuth client do not conflict. Sessions with no owner stay isolated from each other.
 func (rt *Runtime) EnsureClaim(session *Session, path string) error {
 	target := Canonical(path)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	owner := session.ClaimOwner()
 	for _, other := range rt.sessions {
-		if other.ID == session.ID {
+		if other.ID == session.ID || other.ClaimOwner() == owner {
 			continue
 		}
 		for claimed := range other.claims {

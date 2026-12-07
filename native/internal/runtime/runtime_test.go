@@ -65,6 +65,81 @@ func TestClaimBlocksTheOtherSession(t *testing.T) {
 	}
 }
 
+func TestSameOAuthClientSharesClaims(t *testing.T) {
+	root := t.TempDir()
+	rt := New(1000, root)
+	path := filepath.Join(root, "shared.txt")
+	dir := filepath.Join(root, "proj")
+	child := filepath.Join(dir, "note.txt")
+	first := rt.Session("one", "client:gemini")
+	if err := rt.EnsureClaim(first, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EnsureClaim(first, dir); err != nil {
+		t.Fatal(err)
+	}
+	if first.ClaimOwner() != "client:gemini" {
+		t.Fatalf("owner %q", first.ClaimOwner())
+	}
+	later := rt.Session("two", "client:gemini")
+	if err := rt.EnsureClaim(later, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EnsureClaim(later, child); err != nil {
+		t.Fatal(err)
+	}
+	stranger := rt.Session("three", "client:other")
+	if err := rt.EnsureClaim(stranger, path); err == nil || !strings.Contains(err.Error(), "claimed") {
+		t.Fatalf("different owner should be blocked, got %v", err)
+	}
+	if err := rt.EnsureClaim(stranger, child); err == nil || !strings.Contains(err.Error(), "claimed") {
+		t.Fatalf("different owner should be blocked on a child path, got %v", err)
+	}
+}
+
+func TestMissingOwnerDoesNotShareClaims(t *testing.T) {
+	root := t.TempDir()
+	rt := New(1000, root)
+	path := filepath.Join(root, "solo.txt")
+	// A session id that looks like a client owner must not share with that client.
+	lookalike := rt.Session("client:gemini")
+	if lookalike.ClaimOwner() != "session:client:gemini" {
+		t.Fatalf("unowned claim owner %q", lookalike.ClaimOwner())
+	}
+	if err := rt.EnsureClaim(lookalike, path); err != nil {
+		t.Fatal(err)
+	}
+	owned := rt.Session("owned", "client:gemini")
+	if err := rt.EnsureClaim(owned, path); err == nil || !strings.Contains(err.Error(), "claimed") {
+		t.Fatalf("oauth owner must not match an unowned session id, got %v", err)
+	}
+	plain := rt.Session("plain")
+	if plain.ClaimOwner() != "session:plain" {
+		t.Fatalf("claim owner %q", plain.ClaimOwner())
+	}
+	if err := rt.EnsureClaim(plain, path); err == nil {
+		t.Fatal("two sessions without owners should conflict")
+	}
+	blank := rt.Session("blank", "  ")
+	if blank.ClaimOwner() != "session:blank" {
+		t.Fatalf("blank owner was stored: %q", blank.ClaimOwner())
+	}
+	if err := rt.EnsureClaim(blank, path); err == nil {
+		t.Fatal("blank owner should not share claims")
+	}
+	none := rt.Session("none", "")
+	if err := rt.EnsureClaim(none, path); err == nil {
+		t.Fatal("empty owner should not share claims")
+	}
+	// A later authenticated call on an existing session may set the owner.
+	// An empty owner must not clear one that was already recorded.
+	stamped := rt.Session("kept", "client:gemini")
+	rt.Session("kept", "")
+	if stamped.ClaimOwner() != "client:gemini" {
+		t.Fatalf("empty owner cleared the client: %q", stamped.ClaimOwner())
+	}
+}
+
 func TestCommandStartsInTheWorkspace(t *testing.T) {
 	root := t.TempDir()
 	rt := New(2000, root)

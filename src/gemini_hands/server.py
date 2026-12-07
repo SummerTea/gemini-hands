@@ -18,7 +18,7 @@ from gemini_hands.config import Config, Endpoint, config_dir, resolve_endpoint
 from gemini_hands.oauth_provider import OwnerOAuthProvider
 from gemini_hands.runtime import Runtime
 from gemini_hands.token_auth import BasicClientFormMiddleware
-from gemini_hands.tools import _read_only, finish_tool, instructions, mount_tools
+from gemini_hands.tools import _client_owner, _read_only, finish_tool, instructions, mount_tools
 from gemini_hands.web import WebGate, mount_approval, mount_web
 
 SERVER_DESCRIPTION = "Local workspace file, search, command, and Code Mode MCP server."
@@ -98,7 +98,7 @@ def build_server(
         annotations=_read_only("Server Info"),
     )
     def server_info(ctx: Context) -> str | list[TextContent]:
-        session = runtime.session(_session_id(ctx))
+        session = runtime.session(_session_id(ctx), _client_owner(ctx))
         text = json.dumps(
             {
                 "connect": endpoint.connect,
@@ -218,7 +218,7 @@ def build_stdio_server(
         annotations=_read_only("Server Info"),
     )
     def server_info(ctx: Context) -> str | list[TextContent]:
-        session = runtime.session(_session_id(ctx))
+        session = runtime.session(_session_id(ctx), _client_owner(ctx))
         text = json.dumps(
             {"transport": "stdio", "local": True, "sandbox": runtime.sandbox_mode(), "yolo": runtime.yolo_active()},
             ensure_ascii=False,

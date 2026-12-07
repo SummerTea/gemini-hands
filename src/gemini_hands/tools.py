@@ -30,7 +30,7 @@ Non-daemon commands wait on the server before returning. If a command comes back
 
 When a change touches many files, call execute with an async Python body. Each await tools.* call returns {"text": str, "isError": bool}. Example: res = await tools.read_file({"Path": "/abs/path"}); return res["text"]. The same shape works for write_file, edit_file, run_command, manage_task, list_dir, grep_search, and find_by_name.
 
-A path written by one Gemini session is claimed. Another session cannot write that path or its children.
+A path written by one Gemini session is claimed. Another session cannot write that path or its children. Over OAuth, sessions of the same client share those claims, so two conversations under the same Gemini account can write the same files. Local and stdio connections keep claims per session.
 
 """
 
@@ -112,7 +112,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
     ) -> str | list[TextContent | ImageContent]:
         args = {"Path": Path, "StartLine": StartLine, "EndLine": EndLine, "ByteOffset": ByteOffset}
         if StartLine is None and EndLine is None and ByteOffset is None:
-            session = runtime.session(_session_id(ctx))
+            session = runtime.session(_session_id(ctx), _client_owner(ctx))
             try:
                 image = await asyncio.to_thread(_read_allowed_image, runtime, Path)
             except OSError as error:
@@ -294,7 +294,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
         annotations=_read_only("List Workspace Skills"),
     )
     async def list_skills(ctx: Context) -> str | list[TextContent]:
-        session = runtime.session(_session_id(ctx))
+        session = runtime.session(_session_id(ctx), _client_owner(ctx))
         try:
             text = runtime.capability_index().to_json()
         except OSError as error:
@@ -431,7 +431,7 @@ def _write_or_edit(runtime: Runtime, session: Session, name: str, path: Any, arg
 
 
 async def _call(runtime: Runtime, ctx: Context, name: str, args: dict[str, Any]) -> str | list[TextContent]:
-    session = runtime.session(_session_id(ctx))
+    session = runtime.session(_session_id(ctx), _client_owner(ctx))
     try:
         text = await dispatch(runtime, session, name, args)
     except ToolError as error:
@@ -537,6 +537,27 @@ def _session_id(ctx: Context) -> str:
         return "stateless"
     raw = request.headers.get("mcp-session-id", "").strip()
     return raw or "stateless"
+
+
+def _client_owner(ctx: Context) -> str | None:
+    """Name the OAuth client that sent the request, or None without OAuth.
+
+    Local connections and stdio have no authenticated client, so claims stay
+    per MCP session. A client id is prefixed so it cannot collide with a
+    session id used as a claim owner.
+    """
+    try:
+        request_context = ctx.request_context
+    except (LookupError, ValueError):
+        return None
+    request = request_context.request if request_context else None
+    if request is None:
+        return None
+    user = request.scope.get("user")
+    client_id = getattr(getattr(user, "access_token", None), "client_id", None)
+    if not isinstance(client_id, str) or not client_id.strip():
+        return None
+    return "client:" + client_id.strip()
 
 
 def _bool_arg(args: dict[str, Any], name: str, default: bool = False) -> bool:

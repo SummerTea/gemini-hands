@@ -129,6 +129,16 @@ func HandlerWith(rt *runtime.Runtime, opt Options) http.Handler {
 		})
 		provider = oauth.New(opt.OwnerToken, base, filepath.Join(config.Dir(), "oauth.json"), endpoint.MCPURLs)
 		provider.Routes(mux, base+"/mcp")
+		// OAuth sessions of one client share write claims. A static bearer
+		// token is not an access token, so AccessClient leaves those claims
+		// per MCP session. Local and stdio never register this lookup.
+		rt.SetClaimOwnerLookup(func(token string) string {
+			id, ok := provider.AccessClient(token)
+			if !ok || id == "" {
+				return ""
+			}
+			return "client:" + id
+		})
 	}
 	requireAuth := remote || strings.TrimSpace(opt.BearerToken) != ""
 	web.NewGate(opt.OwnerToken, rt, remote).Routes(mux)

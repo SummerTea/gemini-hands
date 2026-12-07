@@ -32,7 +32,7 @@ Non-daemon commands wait on the server before returning. If a command comes back
 
 When a change touches many files, call execute with an async Python-subset body. Each await tools.* call returns {"text": str, "isError": bool}. Example: res = await tools.read_file({"Path": "/abs/path"}); return res["text"]. The same shape works for write_file, edit_file, run_command, manage_task, list_dir, grep_search, and find_by_name. Note: this Go worker is not CPython; imports, class, with, match, yield, walrus (:=), and decorators are rejected, and re uses Go RE2 (no backreferences or look-around).
 
-A path written by one Gemini session is claimed. Another session cannot write that path or its children.
+A path written by one Gemini session is claimed. Another session cannot write that path or its children. Over OAuth, sessions of the same client share those claims, so two conversations under the same Gemini account can write the same files. Local and stdio connections keep claims per session.
 
 `
 
@@ -146,7 +146,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 			prop{"ByteOffset", "integer", "Byte offset into the selected text."},
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ReadFileIn) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
 		result, err := ReadFile(rt, sid, in)
 		if err != nil {
 			recordCall(rt, sid, "read_file", in, "", err)
@@ -165,7 +165,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 			prop{"Append", "boolean", "Append to an existing file (prepends a newline if the file does not end with one)."},
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in WriteFileIn) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
 		text, err := WriteFile(rt, sid, in)
 		if err != nil {
 			recordCall(rt, sid, "write_file", in, "", err)
@@ -184,7 +184,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 			prop{"ReplaceAll", "boolean", "Replace every occurrence instead of requiring a unique match."},
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in EditFileIn) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
 		text, err := EditFile(rt, sid, in)
 		if err != nil {
 			recordCall(rt, sid, "edit_file", in, "", err)
@@ -198,7 +198,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 		Annotations: readOnlyHints("List Directory"),
 		InputSchema: schema([]string{"Path"}, prop{"Path", "string", "Absolute directory path inside the workspace."}),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in PathIn) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
 		text, err := ListDir(rt, in.Path)
 		if err != nil {
 			recordCall(rt, sid, "list_dir", in, "", err)
@@ -217,7 +217,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 			prop{"IsRegex", "boolean", "Treat Query as a regular expression."},
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in GrepIn) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
 		text, err := Grep(rt, in)
 		if err != nil {
 			recordCall(rt, sid, "grep_search", in, "", err)
@@ -234,7 +234,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 			prop{"Pattern", "string", "Glob matched against each name, such as *.py."},
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in FindIn) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
 		text, err := Find(rt, in)
 		if err != nil {
 			recordCall(rt, sid, "find_by_name", in, "", err)
@@ -254,7 +254,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 			prop{"Confirm", "boolean", "Optional confirmation flag used only when OS sandboxing is inactive and a command was refused."},
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
 		text, err := Run(rt, sid, in)
 		if err != nil {
 			recordCall(rt, sid, "run_command", in, "", err)
@@ -272,7 +272,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 			prop{"Input", "string", "Bytes to write to the task. Required for send_input."},
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ManageIn) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
 		text, err := Manage(rt, sid, in)
 		if err != nil {
 			recordCall(rt, sid, "manage_task", in, "", err)
@@ -290,7 +290,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 		Annotations: readOnlyHints("List Workspace Skills"),
 		InputSchema: schema(nil),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, any, error) {
-		sid := sessionID(req)
+		sid := bindSession(rt, req)
 		text, err := skills.Load(rt.Root()).JSON()
 		if err != nil {
 			recordCall(rt, sid, "list_skills", empty{}, "", err)
@@ -304,7 +304,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 		Annotations: readOnlyHints("Server Info"),
 		InputSchema: schema(nil),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, any, error) {
-		return textResultRecorded(rt, sessionID(req), "", "server_info", empty{}, serverInfo()), nil, nil
+		return textResultRecorded(rt, bindSession(rt, req), "", "server_info", empty{}, serverInfo()), nil, nil
 	})
 }
 
@@ -452,6 +452,29 @@ func sessionID(req *mcp.CallToolRequest) string {
 		return "stateless"
 	}
 	return session.ID()
+}
+
+// bindSession records the MCP session and, for an OAuth access token, the client
+// that owns its write claims. Local and stdio requests pass an empty owner.
+func bindSession(rt *runtime.Runtime, req *mcp.CallToolRequest) string {
+	id := sessionID(req)
+	if rt != nil {
+		rt.Session(id, claimOwner(rt, req))
+	}
+	return id
+}
+
+// claimOwner is the OAuth client for this request, or "" without OAuth.
+func claimOwner(rt *runtime.Runtime, req *mcp.CallToolRequest) string {
+	if rt == nil || req == nil || req.Extra == nil {
+		return ""
+	}
+	header := req.Extra.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if !strings.HasPrefix(header, prefix) {
+		return ""
+	}
+	return rt.ClaimOwnerForToken(strings.TrimSpace(header[len(prefix):]))
 }
 
 func textResultRecorded(rt *runtime.Runtime, sessionID, skip, name string, args any, text string) *mcp.CallToolResult {
