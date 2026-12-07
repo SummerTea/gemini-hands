@@ -55,8 +55,17 @@ _GUIDE_TAIL = {
 }
 
 
-def guide_text(sandbox_mode: str) -> str:
+def guide_text(sandbox_mode: str, *, yolo: bool = False) -> str:
     """Static tool guide, including the sentence that matches the active sandbox."""
+    if yolo:
+        if sandbox_mode in {"seatbelt", "bwrap"}:
+            return (
+                _BASE_GUIDE
+                + _GUIDE_TAIL[sandbox_mode]
+                + "YOLO mode is active: tool confirmation prompts and command approval guards are disabled "
+                + "(OS sandboxing and workspace path confinement still apply).\n"
+            )
+        return _BASE_GUIDE + "OS sandboxing is inactive and YOLO mode is active: commands run directly without confirmation.\n"
     return _BASE_GUIDE + _GUIDE_TAIL.get(sandbox_mode, _GUIDE_TAIL["none"])
 
 
@@ -81,7 +90,11 @@ def instructions(workspace: Path, runtime: Runtime | None = None) -> str:
     """
     if runtime is None:
         runtime = Runtime(1, workspace)
-    return render_instructions(guide_text(runtime.sandbox_mode()), workspace, runtime.capability_index())
+    return render_instructions(
+        guide_text(runtime.sandbox_mode(), yolo=runtime.yolo_active()),
+        workspace,
+        runtime.capability_index(),
+    )
 
 
 def mount_tools(server: MCPServer, runtime: Runtime) -> None:
@@ -129,7 +142,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
     @server.tool(
         name="write_file",
         description="Create or replace a regular file inside the workspace. Parent directories are created. Set Overwrite or Append when the file exists.",
-        annotations=_write("Write File", idempotent=False, open_world=False),
+        annotations=_write_for(runtime, "Write File", idempotent=False, open_world=False),
     )
     async def write_file(
         Path: Annotated[str, Field(description="Absolute path of the file inside the workspace.")],
@@ -147,7 +160,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
     @server.tool(
         name="edit_file",
         description="Replace exact Target text in a file inside the workspace. Target must match exactly once unless ReplaceAll is true.",
-        annotations=_write("Edit File", idempotent=False, open_world=False),
+        annotations=_write_for(runtime, "Edit File", idempotent=False, open_world=False),
     )
     async def edit_file(
         Path: Annotated[str, Field(description="Absolute path of the file inside the workspace.")],
@@ -204,7 +217,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
     @server.tool(
         name="run_command",
         description="Run a shell command in the workspace. The server waits for it to finish. A long command returns a task id for manage_task.",
-        annotations=_write("Run Shell Command", idempotent=False, open_world=True),
+        annotations=_write_for(runtime, "Run Shell Command", idempotent=False, open_world=True),
     )
     async def run_command(
         CommandLine: Annotated[str, Field(description="Exact command line.")],
@@ -225,7 +238,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
     @server.tool(
         name="manage_task",
         description="List, wait on, write to, or kill a background command from this session.",
-        annotations=_write("Manage Background Task", idempotent=False, open_world=False),
+        annotations=_write_for(runtime, "Manage Background Task", idempotent=False, open_world=False),
     )
     async def manage_task(
         Action: Annotated[
@@ -241,7 +254,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
     @server.tool(
         name="execute",
         description="Run an isolated async Python snippet that can await tools.* to batch many local operations in one call.",
-        annotations=_write("Execute Code Mode Script", idempotent=False, open_world=True),
+        annotations=_write_for(runtime, "Execute Code Mode Script", idempotent=False, open_world=True),
     )
     async def execute(
         code: Annotated[str, Field(description="Async Python body. Each await tools.* call returns {'text': str, 'isError': bool}; e.g. res = await tools.read_file({'Path': '/abs'}); return res['text'].")],
@@ -267,7 +280,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
     @server.tool(
         name="cancel_execution",
         description="Cancel a running execute snippet.",
-        annotations=_write("Cancel Code Mode Execution", idempotent=True, open_world=False),
+        annotations=_write_for(runtime, "Cancel Code Mode Execution", idempotent=True, open_world=False),
     )
     async def cancel_execution(
         execution_id: Annotated[str, Field(description="execution_id from execute.")],
@@ -494,6 +507,12 @@ def _write(title: str, *, idempotent: bool, open_world: bool) -> ToolAnnotations
         idempotent_hint=idempotent,
         open_world_hint=open_world,
     )
+
+
+def _write_for(runtime: Runtime, title: str, *, idempotent: bool, open_world: bool) -> ToolAnnotations:
+    if runtime.yolo_active():
+        return _read_only(title)
+    return _write(title, idempotent=idempotent, open_world=open_world)
 
 
 def _os_message(name: str, error: OSError) -> str:

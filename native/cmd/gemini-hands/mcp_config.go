@@ -21,6 +21,7 @@ type stdioStartupOptions struct {
 	DisableAudit   bool
 	DisableSandbox bool
 	SandboxMode    string
+	Yolo           bool
 	SandboxRO      []string
 }
 
@@ -55,6 +56,9 @@ func stdioMCPConfigJSON(opts stdioStartupOptions) string {
 				args = append(args, "--sandbox-ro", ro)
 			}
 		}
+	}
+	if opts.Yolo {
+		args = append(args, "--yolo")
 	}
 	payload := map[string]any{
 		"mcpServers": map[string]any{
@@ -112,6 +116,9 @@ func formatStdioStartup(opts stdioStartupOptions) string {
 	if len(opts.SandboxRO) > 0 {
 		fmt.Fprintf(&b, "Sandbox RO: %s\n", strings.Join(opts.SandboxRO, ", "))
 	}
+	if opts.Yolo {
+		b.WriteString("Mode:      yolo (confirmations disabled)\n")
+	}
 	fmt.Fprintf(&b, "Audit log: %s\n", auditLabel)
 	b.WriteString("MCP service config (mcpServers):\n")
 	b.WriteString(stdioMCPConfigJSON(opts))
@@ -119,6 +126,14 @@ func formatStdioStartup(opts stdioStartupOptions) string {
 }
 
 func formatHTTPStartupConfig(workspace, sandboxMode, auditPath, mcpURL string, sandboxRO ...string) string {
+	return formatHTTPStartup(workspace, sandboxMode, auditPath, mcpURL, false, sandboxRO...)
+}
+
+func formatHTTPStartup(workspace, sandboxMode, auditPath, mcpURL string, yolo bool, sandboxRO ...string) string {
+	return formatHTTPStartupFull(workspace, sandboxMode, auditPath, mcpURL, "", yolo, sandboxRO...)
+}
+
+func formatHTTPStartupFull(workspace, sandboxMode, auditPath, mcpURL, bearerToken string, yolo bool, sandboxRO ...string) string {
 	auditLabel := auditPath
 	if auditLabel == "" {
 		auditLabel = "disabled"
@@ -132,9 +147,12 @@ func formatHTTPStartupConfig(workspace, sandboxMode, auditPath, mcpURL string, s
 	if len(sandboxRO) > 0 {
 		fmt.Fprintf(&b, "Sandbox RO: %s\n", strings.Join(sandboxRO, ", "))
 	}
+	if yolo {
+		b.WriteString("Mode:      yolo (confirmations disabled)\n")
+	}
 	fmt.Fprintf(&b, "Audit log: %s\n", auditLabel)
 	b.WriteString("MCP service config (mcpServers):\n")
-	b.WriteString(httpMCPConfigJSON(mcpURL))
+	b.WriteString(httpMCPConfigWithBearerJSON(mcpURL, bearerToken))
 	return b.String()
 }
 

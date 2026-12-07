@@ -264,3 +264,31 @@ func TestManageTaskListClipsLongCommand(t *testing.T) {
 		t.Fatalf("expected clipped command in task list, got len=%d %q", len(listed), listed)
 	}
 }
+
+func TestYoloModeSkipsConfirmationAndEnvVar(t *testing.T) {
+	t.Setenv("GEMINI_HANDS_YOLO", "1")
+	rt := New(2000, t.TempDir())
+	if !rt.Yolo() {
+		t.Fatal("GEMINI_HANDS_YOLO=1 should enable Yolo()")
+	}
+	rt.SetSandbox(false)
+	cmd := "git init -q && git config user.email a@b.example && git config user.name T && git commit --allow-empty -qm init && git reset --hard"
+	text, err := RunCommand(rt, rt.Session("alpha"), cmd, false, 5000, false)
+	if err != nil {
+		t.Fatalf("expected YOLO unsandboxed command to succeed without Confirm: %v", err)
+	}
+	if strings.Contains(text, "Refused") || !strings.Contains(text, "code 0") {
+		t.Fatalf("unexpected YOLO output: %s", text)
+	}
+	rt.SetWebApproval(true, "https://example.test/web")
+	remoteText, err := RunCommand(rt, rt.Session("alpha"), cmd, false, 5000, false)
+	if err != nil {
+		t.Fatalf("expected YOLO command to bypass SetWebApproval: %v", err)
+	}
+	if strings.Contains(remoteText, "Refused") || !strings.Contains(remoteText, "code 0") {
+		t.Fatalf("unexpected remote YOLO output: %s", remoteText)
+	}
+	if pending := rt.PendingApprovals(); len(pending) != 0 {
+		t.Fatalf("expected no pending approvals in YOLO mode, got %+v", pending)
+	}
+}

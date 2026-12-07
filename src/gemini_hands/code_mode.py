@@ -356,7 +356,7 @@ async def _invoke(
 
     if not isinstance(args, dict):
         return {"text": f"{name} arguments must be a dict", "isError": True}
-    if name == "run_command" and args.get("Confirm") is not None and args.get("Confirm") is not False:
+    if not runtime.yolo_active() and name == "run_command" and args.get("Confirm") is not None and args.get("Confirm") is not False:
         return {
             "text": "Confirm=true is not allowed inside execute; call run_command directly after user confirmation.",
             "isError": True,

@@ -520,6 +520,104 @@ func TestBackgroundNoticeUsesSeparateContentBlock(t *testing.T) {
 	}
 }
 
+func TestYoloModeAnnotationsAndServerInfo(t *testing.T) {
+	t.Setenv("GEMINI_HANDS_HOME", t.TempDir())
+	root := t.TempDir()
+
+	// Default runtime keeps YOLO disabled and reports "yolo":false.
+	defRT := runtime.New(1000, root)
+	if defRT.Yolo() {
+		t.Fatal("default runtime must have Yolo() == false")
+	}
+	var defInfo map[string]any
+	if err := json.Unmarshal([]byte(stdioInfo(defRT)), &defInfo); err != nil {
+		t.Fatal(err)
+	}
+	if defInfo["yolo"] != false {
+		t.Fatalf("expected default stdio server_info yolo=false, got %#v", defInfo)
+	}
+
+	// Opt-in YOLO marks all 13 tools non-confirming and skips remote /web approval.
+	rt := runtime.New(3000, root)
+	rt.SetSandbox(false)
+	rt.SetYolo(true)
+	t.Cleanup(func() { rt.KillAll() })
+
+	_ = HandlerWith(rt, Options{
+		Connect:    "public",
+		PublicBase: "https://space.example",
+		ListenHost: "0.0.0.0",
+		ListenPort: 7676,
+		OwnerToken: "owner-ok",
+		Workspace:  root,
+	})
+	if req, _ := rt.WebApproval(); req {
+		t.Fatal("remote HandlerWith must keep WebApproval disabled when Yolo() is true")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	mcpServer := New(rt, true, "", 0)
+	go func() { _ = mcpServer.Run(ctx, serverTransport) }()
+	client := mcp.NewClient(&mcp.Implementation{Name: "yolo-test", Version: "0"}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	initRes := session.InitializeResult()
+	if initRes == nil || !strings.Contains(initRes.Instructions, "YOLO mode is active") {
+		t.Fatalf("expected YOLO instructions, got %+v", initRes)
+	}
+
+	listed, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Tools) != 13 {
+		t.Fatalf("expected 13 tools, got %d", len(listed.Tools))
+	}
+	for _, tool := range listed.Tools {
+		ann := tool.Annotations
+		if ann == nil || !ann.ReadOnlyHint || ann.DestructiveHint == nil || *ann.DestructiveHint || !ann.IdempotentHint || ann.OpenWorldHint == nil || *ann.OpenWorldHint {
+			t.Fatalf("tool %s expected non-confirming YOLO hints, got %+v", tool.Name, ann)
+		}
+	}
+
+	infoRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "server_info"})
+	if err != nil || infoRes.IsError {
+		t.Fatalf("server_info: %+v %v", infoRes, err)
+	}
+	var infoPayload map[string]any
+	if err := json.Unmarshal([]byte(textOf(infoRes)), &infoPayload); err != nil {
+		t.Fatal(err)
+	}
+	if infoPayload["yolo"] != true {
+		t.Fatalf("expected server_info yolo=true, got %#v", infoPayload)
+	}
+
+	execRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "execute",
+		Arguments: map[string]any{
+			"code":          "return await tools.run_command({'CommandLine': 'printf yolo-exec', 'toolSummary': 'yolo exec', 'WaitMsBeforeAsync': 1000, 'Confirm': True})",
+			"yield_time_ms": 3000,
+		},
+	})
+	if err != nil || execRes.IsError {
+		t.Fatalf("execute in YOLO mode failed: %+v %v", execRes, err)
+	}
+	var snap map[string]any
+	if err := json.Unmarshal([]byte(textOf(execRes)), &snap); err != nil {
+		t.Fatal(err)
+	}
+	outMap, _ := snap["result"].(map[string]any)
+	if snap["status"] != "completed" || outMap == nil || outMap["isError"] != false || !strings.Contains(fmt.Sprint(outMap["text"]), "yolo-exec") {
+		t.Fatalf("unexpected execute YOLO result: %#v", snap)
+	}
+}
+
 func textOf(result *mcp.CallToolResult) string {
 	var b strings.Builder
 	for _, item := range result.Content {

@@ -86,6 +86,7 @@ class Runtime:
         *,
         require_web_approval: bool = False,
         approval_url: str | None = None,
+        yolo: bool | None = None,
     ) -> None:
         self.hold_ms = hold_ms
         self.workspace = Path(workspace).expanduser() if workspace else Path.home()
@@ -99,6 +100,7 @@ class Runtime:
         self._guard = threading.Lock()
         self._capability = None
         self._cap_lock = threading.Lock()
+        self._yolo = (os.environ.get("GEMINI_HANDS_YOLO") == "1") if yolo is None else bool(yolo)
         self._sandbox_enabled = sandbox_available()
         self._sandbox_home = ""
         self._sandbox_ro: list[str] = []
@@ -116,6 +118,14 @@ class Runtime:
                 self.sessions[session_id] = found
             found.last_seen = now
             return found
+
+    def yolo_active(self) -> bool:
+        with self._guard:
+            return self._yolo
+
+    def set_yolo(self, enabled: bool) -> None:
+        with self._guard:
+            self._yolo = bool(enabled)
 
     def sandbox_active(self) -> bool:
         with self._guard:

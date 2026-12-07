@@ -71,6 +71,7 @@ def stdio_mcp_config(
     disable_audit: bool = False,
     disable_sandbox: bool = False,
     sandbox_ro: list[str] | tuple[str, ...] = (),
+    yolo: bool = False,
 ) -> str:
     cmd = command.strip() or "gemini-hands"
     args = ["stdio", "--workspace", workspace]
@@ -88,6 +89,8 @@ def stdio_mcp_config(
             cleaned = ro.strip()
             if cleaned:
                 args.extend(["--sandbox-ro", cleaned])
+    if yolo:
+        args.append("--yolo")
     payload = {"mcpServers": {"gemini-hands": {"command": cmd, "args": args}}}
     return _pretty(payload)
 
@@ -107,6 +110,7 @@ def format_stdio_startup(
     disable_sandbox: bool,
     sandbox_mode: str,
     sandbox_ro: list[str] | tuple[str, ...] = (),
+    yolo: bool = False,
 ) -> str:
     audit_label = audit_path or "disabled"
     mode = sandbox_mode or "none"
@@ -117,6 +121,8 @@ def format_stdio_startup(
     ]
     if sandbox_ro:
         lines.append(f"Sandbox RO: {', '.join(sandbox_ro)}")
+    if yolo:
+        lines.append("Mode:      yolo (confirmations disabled)")
     lines.extend([
         f"Audit log: {audit_label}",
         "MCP service config (mcpServers):",
@@ -128,6 +134,7 @@ def format_stdio_startup(
             disable_audit=disable_audit,
             disable_sandbox=disable_sandbox,
             sandbox_ro=sandbox_ro,
+            yolo=yolo,
         ),
     ])
     return "\n".join(lines)
@@ -139,6 +146,8 @@ def format_http_startup(
     audit_path: str,
     mcp_url: str,
     sandbox_ro: list[str] | tuple[str, ...] = (),
+    *,
+    yolo: bool = False,
 ) -> str:
     audit_label = audit_path or "disabled"
     mode = sandbox_mode or "none"
@@ -148,6 +157,8 @@ def format_http_startup(
     ]
     if sandbox_ro:
         lines.append(f"Sandbox RO: {', '.join(sandbox_ro)}")
+    if yolo:
+        lines.append("Mode:      yolo (confirmations disabled)")
     lines.extend([
         f"Audit log: {audit_label}",
         "MCP service config (mcpServers):",

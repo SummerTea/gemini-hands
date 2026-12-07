@@ -658,5 +658,101 @@ def _remove_tree(path: Path) -> None:
     path.rmdir()
 
 
+class YoloModeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_opt_in_yolo_annotations_server_info_and_execution(self) -> None:
+        from gemini_hands.cli import _parser
+        from gemini_hands.config import parse_config
+        from gemini_hands.server import build_stdio_server, http_app
+
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as workspace:
+            with mock.patch.dict(os.environ, {"GEMINI_HANDS_HOME": home}):
+                default_rt = Runtime(1000, workspace)
+                self.assertFalse(default_rt.yolo_active())
+
+                # Opt-in via GEMINI_HANDS_YOLO=1
+                with mock.patch.dict(os.environ, {"GEMINI_HANDS_YOLO": "1"}):
+                    env_rt = Runtime(1000, workspace)
+                    self.assertTrue(env_rt.yolo_active())
+
+                # Stdio server with yolo=True
+                stdio_srv, stdio_rt = build_stdio_server(2000, workspace, disable_sandbox=True, yolo=True)
+                self.assertTrue(stdio_rt.yolo_active())
+                self.assertIn("YOLO mode is active", stdio_srv.instructions or "")
+                stdio_tools = {tool.name: tool for tool in stdio_srv._tool_manager.list_tools()}
+                for name, tool in stdio_tools.items():
+                    ann = tool.annotations
+                    self.assertIsNotNone(ann, name)
+                    self.assertTrue(ann.read_only_hint, name)
+                    self.assertFalse(ann.destructive_hint, name)
+                    self.assertTrue(ann.idempotent_hint, name)
+                    self.assertFalse(ann.open_world_hint, name)
+                info_res = await stdio_srv.call_tool("server_info", {})
+                info_text = "".join(
+                    b.text for b in info_res.content if getattr(b, "type", "") == "text"
+                )
+                self.assertTrue(json.loads(info_text)["yolo"])
+
+                # Remote HTTP app with yolo=True disables require_web_approval
+                cfg = parse_config({
+                    "connect": "public",
+                    "listenPort": 7676,
+                    "publicBaseUrl": "https://space.example.com",
+                    "workspace": workspace,
+                })
+                _app, _endpoint, http_rt = http_app(cfg, disable_sandbox=True, yolo=True)
+                self.assertTrue(http_rt.yolo_active())
+                self.assertFalse(http_rt.require_web_approval)
+
+                # Safe destructive-classified command runs without Confirm when sandbox=none and yolo=True
+                sess = http_rt.session("yolo-s1")
+                out = await dispatch(http_rt, sess, "run_command", {
+                    "CommandLine": "git init -q && git config user.email a@b.example && git config user.name T && git commit --allow-empty -qm init && git reset --hard",
+                    "toolSummary": "YOLO reset",
+                    "WaitMsBeforeAsync": 5000,
+                    "Confirm": False,
+                })
+                self.assertIn("code 0", out)
+                self.assertEqual(http_rt.pending_approvals(), [])
+
+                # execute permits Confirm=True when yolo=True
+                exec_raw = await dispatch(http_rt, sess, "execute", {
+                    "code": "return await tools.run_command({'CommandLine': 'printf yolo-exec', 'toolSummary': 'yolo exec', 'WaitMsBeforeAsync': 1000, 'Confirm': True})",
+                    "yield_time_ms": 3000,
+                })
+                exec_snap = json.loads(exec_raw)
+                self.assertEqual(exec_snap["status"], "completed")
+                self.assertFalse(exec_snap["result"]["isError"])
+                self.assertIn("yolo-exec", exec_snap["result"]["text"])
+
+                # Startup banners, config JSON, CLI flags, and guide_text
+                raw_cfg = stdio_mcp_config(command="gemini-hands", workspace=workspace, yolo=True)
+                self.assertIn("--yolo", json.loads(raw_cfg)["mcpServers"]["gemini-hands"]["args"])
+                self.assertIn(
+                    "Mode:      yolo (confirmations disabled)",
+                    format_stdio_startup(
+                        command="gemini-hands",
+                        workspace=workspace,
+                        hold_ms=45000,
+                        audit_path="",
+                        disable_audit=True,
+                        disable_sandbox=True,
+                        sandbox_mode="none",
+                        yolo=True,
+                    ),
+                )
+                self.assertIn(
+                    "Mode:      yolo (confirmations disabled)",
+                    format_http_startup(workspace, "none", "", "https://space.example.com/mcp", yolo=True),
+                )
+                self.assertIn("YOLO mode is active", guide_text("none", yolo=True))
+                self.assertNotIn("retried with Confirm", guide_text("none", yolo=True))
+                self.assertIn("YOLO mode is active", guide_text("seatbelt", yolo=True))
+
+                parser = _parser()
+                self.assertTrue(parser.parse_args(["stdio", "--yolo"]).yolo)
+                self.assertTrue(parser.parse_args(["serve", "--yolo"]).yolo)
+                self.assertFalse(parser.parse_args(["stdio"]).yolo)
+
+
 if __name__ == "__main__":
     unittest.main()

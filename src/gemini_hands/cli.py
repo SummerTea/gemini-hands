@@ -105,6 +105,11 @@ def _add_runtime_flags(parser: argparse.ArgumentParser, *, http: bool) -> None:
     parser.add_argument("--no-audit-log", action="store_true", help="Disable JSONL audit logging")
     parser.add_argument("--no-sandbox", action="store_true", help="Disable OS sandbox (macOS Seatbelt / Linux bwrap) for run_command")
     parser.add_argument(
+        "--yolo",
+        action="store_true",
+        help="Disable MCP tool confirmation prompts and command approval guards (keeps OS sandbox and workspace limits)",
+    )
+    parser.add_argument(
         "--sandbox-ro",
         action="append",
         default=[],
@@ -140,6 +145,7 @@ Environment variables:
   GEMINI_HANDS_HOME             Override config & default audit directory (~/.gemini-hands)
   GEMINI_HANDS_AUDIT_LOG        Override audit log path, or off/none to disable
   GEMINI_HANDS_NO_SANDBOX=1     Disable OS sandbox; use static Confirm guard
+  GEMINI_HANDS_YOLO=1           Enable YOLO mode (disable confirmations; keeps OS sandbox and workspace limits)
   GEMINI_HANDS_SANDBOX_RO       Extra read-only host paths for sandbox (OS path-list separated)
   GEMINI_HANDS_NO_LOGIN_PATH=1  Skip probing macOS/Unix login shell PATH
 
@@ -435,12 +441,15 @@ def run_stdio(args: argparse.Namespace) -> None:
         hold = args.hold_ms
     audit = resolve_audit_log(args.audit_log, args.no_audit_log)
     disable = bool(args.no_sandbox)
+    yolo = bool(getattr(args, "yolo", False))
     sandbox_ro = resolve_sandbox_ro(getattr(args, "sandbox_ro", []))
     from gemini_hands.runtime import Runtime
 
     preview = Runtime(hold, workspace)
     if disable:
         preview.set_sandbox(False)
+    if yolo:
+        preview.set_yolo(True)
     if sandbox_ro:
         preview.set_sandbox_read_only(sandbox_ro)
     root = str(preview.workspace_root())
@@ -454,10 +463,18 @@ def run_stdio(args: argparse.Namespace) -> None:
             disable_sandbox=disable,
             sandbox_mode=preview.sandbox_mode(),
             sandbox_ro=preview.sandbox_read_only(),
+            yolo=preview.yolo_active(),
         ),
         file=sys.stderr,
     )
-    serve_stdio(hold, workspace, audit_path=audit, disable_sandbox=disable, sandbox_ro=preview.sandbox_read_only())
+    serve_stdio(
+        hold,
+        workspace,
+        audit_path=audit,
+        disable_sandbox=disable,
+        sandbox_ro=preview.sandbox_read_only(),
+        yolo=preview.yolo_active(),
+    )
 
 
 def _config_for_serve() -> Config:
@@ -499,6 +516,7 @@ def run_http(
     audit_path: str = "",
     disable_sandbox: bool = False,
     sandbox_ro: list[str] | tuple[str, ...] = (),
+    yolo: bool = False,
 ) -> None:
     _use(config)
     live = find_running_server(config)
@@ -527,6 +545,8 @@ def run_http(
     preview = Runtime(bound.config.hold_ms, bound.config.workspace)
     if disable_sandbox:
         preview.set_sandbox(False)
+    if yolo:
+        preview.set_yolo(True)
     if sandbox_ro:
         preview.set_sandbox_read_only(list(sandbox_ro))
     print(
@@ -536,6 +556,7 @@ def run_http(
             audit_path,
             mcp_url,
             sandbox_ro=preview.sandbox_read_only(),
+            yolo=preview.yolo_active(),
         )
     )
     serve(
@@ -544,6 +565,7 @@ def run_http(
         audit_path=audit_path,
         disable_sandbox=disable_sandbox,
         sandbox_ro=preview.sandbox_read_only(),
+        yolo=preview.yolo_active(),
     )
 
 
@@ -551,7 +573,13 @@ def run_serve(args: argparse.Namespace) -> None:
     audit = resolve_audit_log(args.audit_log, args.no_audit_log)
     sandbox_ro = resolve_sandbox_ro(getattr(args, "sandbox_ro", []))
     config = _apply_runtime_overrides(_config_for_serve(), args)
-    run_http(config, audit_path=audit, disable_sandbox=bool(args.no_sandbox), sandbox_ro=sandbox_ro)
+    run_http(
+        config,
+        audit_path=audit,
+        disable_sandbox=bool(args.no_sandbox),
+        sandbox_ro=sandbox_ro,
+        yolo=bool(getattr(args, "yolo", False)),
+    )
 
 
 def _apply_runtime_overrides(config: Config, args: argparse.Namespace) -> Config:
