@@ -28,7 +28,7 @@ type cancelIn struct {
 func MountCode(server *mcp.Server, rt *runtime.Runtime, mgr *codemode.Manager) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "execute",
-		Description: "Run an isolated async Python-subset snippet that can await tools.* to batch many local operations in one call.",
+		Description: "Run an isolated async Python-subset snippet that awaits this MCP's tools.* to batch many local project workspace operations in one call.",
 		Annotations: toolWriteHints(rt, "Execute Code Mode Script", false, true),
 		InputSchema: schema([]string{"code"},
 			prop{"code", "string", "Async Python-subset body. Each await tools.* call returns {'text': str, 'isError': bool}; e.g. res = await tools.read_file({'Path': '/abs'}); return res['text']."},

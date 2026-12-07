@@ -35,7 +35,7 @@ func newWithInfo(rt *runtime.Runtime, info func() string) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:        "gemini-hands",
 		Title:       "Gemini Hands",
-		Description: "Local workspace file, search, command, and Code Mode MCP server.",
+		Description: "Primary local project workspace MCP server. Prefer these tools to read, search, edit files, and run builds, tests, or git commands directly inside the owner's configured project directory instead of using isolated scratch environments or only printing code snippets.",
 		Version:     version.Version,
 		Icons: []mcp.Icon{{
 			Source:   web.SVGDataURI(),
