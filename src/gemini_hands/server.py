@@ -32,6 +32,7 @@ def build_server(
     audit_path: str = "",
     disable_sandbox: bool = False,
     sandbox_ro: list[str] | tuple[str, ...] = (),
+    yolo: bool = False,
 ) -> tuple[MCPServer, Runtime]:
     base = endpoint.public_base_url or endpoint.local_base_url
     remote = endpoint.connect != "local"
@@ -41,7 +42,7 @@ def build_server(
         require_web_approval=remote,
         approval_url=f"{base}/web" if remote else None,
     )
-    _apply_runtime_policy(runtime, audit_path, disable_sandbox, sandbox_ro)
+    _apply_runtime_policy(runtime, audit_path, disable_sandbox, sandbox_ro, yolo)
     owner = load_owner_token()
     provider = None
     auth = None
@@ -105,6 +106,7 @@ def build_server(
                 "publicMcp": f"{endpoint.public_base_url}/mcp" if endpoint.public_base_url else None,
                 "workspace": config.workspace,
                 "sandbox": runtime.sandbox_mode(),
+                "yolo": runtime.yolo_active(),
             },
             ensure_ascii=False,
         )
@@ -125,6 +127,7 @@ def http_app(
     audit_path: str = "",
     disable_sandbox: bool = False,
     sandbox_ro: list[str] | tuple[str, ...] = (),
+    yolo: bool = False,
 ) -> tuple[Starlette, Endpoint, Runtime]:
     endpoint = resolve_endpoint(config)
     server, runtime = build_server(
@@ -134,6 +137,7 @@ def http_app(
         audit_path=audit_path,
         disable_sandbox=disable_sandbox,
         sandbox_ro=sandbox_ro,
+        yolo=yolo,
     )
     app = server.streamable_http_app(
         streamable_http_path="/mcp",
@@ -159,6 +163,7 @@ def serve(
     audit_path: str = "",
     disable_sandbox: bool = False,
     sandbox_ro: list[str] | tuple[str, ...] = (),
+    yolo: bool = False,
 ) -> None:
     import uvicorn
 
@@ -170,6 +175,7 @@ def serve(
         audit_path=audit_path,
         disable_sandbox=disable_sandbox,
         sandbox_ro=sandbox_ro,
+        yolo=yolo,
     )
     server_config = uvicorn.Config(
         app,
@@ -192,10 +198,11 @@ def build_stdio_server(
     audit_path: str = "",
     disable_sandbox: bool = False,
     sandbox_ro: list[str] | tuple[str, ...] = (),
+    yolo: bool = False,
 ) -> tuple[MCPServer, Runtime]:
     """Build the stdio MCP server. Does not start the transport."""
     runtime = Runtime(hold_ms, workspace)
-    _apply_runtime_policy(runtime, audit_path, disable_sandbox, sandbox_ro)
+    _apply_runtime_policy(runtime, audit_path, disable_sandbox, sandbox_ro, yolo)
     server = MCPServer(
         name="gemini-hands",
         title=TITLE,
@@ -213,7 +220,7 @@ def build_stdio_server(
     def server_info(ctx: Context) -> str | list[TextContent]:
         session = runtime.session(_session_id(ctx))
         text = json.dumps(
-            {"transport": "stdio", "local": True, "sandbox": runtime.sandbox_mode()},
+            {"transport": "stdio", "local": True, "sandbox": runtime.sandbox_mode(), "yolo": runtime.yolo_active()},
             ensure_ascii=False,
         )
         return finish_tool(runtime, session, "server_info", {}, text)
@@ -232,6 +239,7 @@ def serve_stdio(
     audit_path: str = "",
     disable_sandbox: bool = False,
     sandbox_ro: list[str] | tuple[str, ...] = (),
+    yolo: bool = False,
 ) -> None:
     """Speak MCP on stdin and stdout. Human logs stay on stderr."""
     server, runtime = build_stdio_server(
@@ -240,6 +248,7 @@ def serve_stdio(
         audit_path=audit_path,
         disable_sandbox=disable_sandbox,
         sandbox_ro=sandbox_ro,
+        yolo=yolo,
     )
     try:
         server.run(transport="stdio")
@@ -252,7 +261,12 @@ def _apply_runtime_policy(
     audit_path: str,
     disable_sandbox: bool,
     sandbox_ro: list[str] | tuple[str, ...] = (),
+    yolo: bool = False,
 ) -> None:
+    if yolo:
+        runtime.set_yolo(True)
+    if runtime.yolo_active():
+        runtime.require_web_approval = False
     if disable_sandbox:
         runtime.set_sandbox(False)
     if sandbox_ro:

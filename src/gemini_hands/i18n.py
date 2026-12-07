@@ -37,6 +37,7 @@ ZH: dict[str, str] = {
   GEMINI_HANDS_HOME            配置与默认审计日志目录（默认 ~/.gemini-hands）
   GEMINI_HANDS_AUDIT_LOG       审计日志路径，设为 off/none 可关闭（默认 ~/.gemini-hands/audit.jsonl）
   GEMINI_HANDS_NO_SANDBOX=1    禁用 OS 沙箱（macOS Seatbelt / Linux bwrap），退回命令确认拦截
+  GEMINI_HANDS_YOLO=1          开启 YOLO 模式（关闭工具确认与命令审批，保留 OS 沙箱与工作区限制）
   GEMINI_HANDS_SANDBOX_RO      额外只读放行的宿主机路径列表（等同 --sandbox-ro，按路径分隔符拼接）
   GEMINI_HANDS_NO_LOGIN_PATH=1 禁用 Unix 登录 shell PATH 自动继承
   GEMINI_HANDS_LANG            CLI 提示语言（zh / en）
@@ -235,6 +236,7 @@ Environment variables:
   GEMINI_HANDS_HOME            Override config directory (default ~/.gemini-hands)
   GEMINI_HANDS_AUDIT_LOG       JSONL audit log path, or off/none (default ~/.gemini-hands/audit.jsonl)
   GEMINI_HANDS_NO_SANDBOX=1    Disable OS sandbox (macOS Seatbelt / Linux bwrap); use static Confirm guard
+  GEMINI_HANDS_YOLO=1          Enable YOLO mode (disable confirmations; keep OS sandbox and workspace limits)
   GEMINI_HANDS_SANDBOX_RO      Extra read-only host paths for sandbox (same as --sandbox-ro, path-list separated)
   GEMINI_HANDS_NO_LOGIN_PATH=1 Skip probing macOS/Unix login shell PATH
   GEMINI_HANDS_LANG            CLI language (en or zh)

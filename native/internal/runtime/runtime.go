@@ -22,6 +22,7 @@ type Runtime struct {
 	locks          map[string]*sync.Mutex
 	requireWeb     bool
 	approvalURL    string
+	yolo           bool
 	sandboxEnabled bool
 	sandboxHome    string
 	sandboxRO      []string
@@ -57,8 +58,23 @@ func New(holdMs int, workspace string) *Runtime {
 		Workspace:      workspace,
 		sessions:       make(map[string]*Session),
 		locks:          make(map[string]*sync.Mutex),
+		yolo:           os.Getenv("GEMINI_HANDS_YOLO") == "1",
 		sandboxEnabled: sandboxAvailable(),
 	}
+}
+
+// Yolo reports whether unconditional YOLO mode (no client/server confirmations) is active.
+func (rt *Runtime) Yolo() bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.yolo
+}
+
+// SetYolo enables or disables YOLO mode while preserving OS sandboxing and workspace limits.
+func (rt *Runtime) SetYolo(enabled bool) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.yolo = enabled
 }
 
 // SandboxActive reports whether OS-level command sandboxing (e.g. macOS Seatbelt) is enabled.

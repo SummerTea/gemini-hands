@@ -305,7 +305,7 @@ gemini-hands init            Write a full config from flags (needs --connect)
 
 When `config.json` already exists, `gemini-hands serve` starts the server and skips the setup UI. A bare `gemini-hands` or `gemini-hands serve --setup` opens it.
 
-`stdio` and `serve` also take `--workspace`, `--hold-ms`, `--audit-log` (or `--no-audit-log`), and `--no-sandbox`. `serve` also takes `--port` and `--listen-host`. `gemini-hands stdio --help` and `gemini-hands serve --help` print those flags. `--no-sandbox` and `GEMINI_HANDS_NO_SANDBOX=1` turn the OS sandbox off and put the Confirm / Refuse guard back in charge.
+`stdio` and `serve` also take `--workspace`, `--hold-ms`, `--audit-log` (or `--no-audit-log`), `--no-sandbox`, and `--yolo`. `serve` also takes `--port` and `--listen-host`. `gemini-hands stdio --help` and `gemini-hands serve --help` print those flags. `--no-sandbox` and `GEMINI_HANDS_NO_SANDBOX=1` turn the OS sandbox off and put the Confirm / Refuse guard back in charge. `--yolo` (or `GEMINI_HANDS_YOLO=1`) is opt-in and disables client `destructiveHint` prompts as well as local `Confirm` and remote `/web` approval guards while keeping the OS sandbox and workspace path confinement active.
 
 ```bash
 gemini-hands setup
@@ -477,6 +477,7 @@ curl -sS "$(uv run gemini-hands url | sed 's|/mcp$||')/healthz"
 | `GEMINI_SPACE_HOME` | Same (old name) |
 | `GEMINI_HANDS_LANG` | `zh` or `en`, overrides `language` in config |
 | `GEMINI_HANDS_NO_SANDBOX` | `1` disables Seatbelt / bubblewrap and uses the Confirm guard |
+| `GEMINI_HANDS_YOLO` | `1` opts into YOLO mode (disables MCP confirmation prompts and command approval guards; keeps OS sandbox and workspace limits) |
 | `GEMINI_HANDS_SANDBOX_RO` | Extra read-only host paths for sandbox (`os.pathsep`-separated, same as `--sandbox-ro`) |
 | `GEMINI_HANDS_AUDIT_LOG` | Audit JSONL path, or `off` / `none` to disable. Default `~/.gemini-hands/audit.jsonl` |
 | `GEMINI_HANDS_NO_LOGIN_PATH` | `1` skips probing the Unix login shell `PATH` for GUI launches |

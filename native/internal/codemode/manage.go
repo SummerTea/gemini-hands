@@ -147,8 +147,8 @@ func (m *Manager) Start(rt *runtime.Runtime, sessionID, code string, yieldMs int
 	if rt != nil && rt.HoldMs+15_000 > toolTimeoutMs {
 		toolTimeoutMs = rt.HoldMs + 15_000
 	}
-	sandboxed := rt != nil && rt.SandboxActive()
-	go m.pump(item, code, timeout, toolTimeoutMs, sandboxed, stdin, stdout, stderrBuf, invoke)
+	skipConfirm := rt != nil && (rt.SandboxActive() || rt.Yolo())
+	go m.pump(item, code, timeout, toolTimeoutMs, skipConfirm, stdin, stdout, stderrBuf, invoke)
 	return waitSnap(item, yieldMs), nil
 }
 
@@ -261,7 +261,7 @@ func (m *Manager) pump(
 	code string,
 	timeout time.Duration,
 	toolTimeoutMs int,
-	sandboxed bool,
+	skipConfirm bool,
 	stdin io.WriteCloser,
 	stdout io.Reader,
 	stderrBuf *cappedBuffer,
@@ -335,7 +335,7 @@ func (m *Manager) pump(
 			}
 			item.mu.Unlock()
 		case "call":
-			reply := invokeTool(item, fmt.Sprint(msg["name"]), msg["args"], sandboxed, invoke)
+			reply := invokeTool(item, fmt.Sprint(msg["name"]), msg["args"], skipConfirm, invoke)
 			reply["id"] = msg["id"]
 			_ = enc.Encode(reply)
 			if fatal, _ := reply["fatal"].(bool); fatal {
@@ -382,12 +382,12 @@ func (m *Manager) pump(
 	item.mu.Unlock()
 }
 
-func invokeTool(item *execution, name string, args any, sandboxed bool, invoke Invoke) map[string]any {
+func invokeTool(item *execution, name string, args any, skipConfirm bool, invoke Invoke) map[string]any {
 	obj, ok := args.(map[string]any)
 	if !ok {
 		return map[string]any{"text": name + " arguments must be a dict", "isError": true}
 	}
-	if !sandboxed && name == "run_command" {
+	if !skipConfirm && name == "run_command" {
 		if v, exists := obj["Confirm"]; exists && v != nil && v != false {
 			return map[string]any{"text": "Confirm=true is not allowed inside execute; call run_command directly after user confirmation.", "isError": true}
 		}

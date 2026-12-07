@@ -29,7 +29,7 @@ func MountCode(server *mcp.Server, rt *runtime.Runtime, mgr *codemode.Manager) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "execute",
 		Description: "Run an isolated async Python-subset snippet that can await tools.* to batch many local operations in one call.",
-		Annotations: writeHints("Execute Code Mode Script", false, true),
+		Annotations: toolWriteHints(rt, "Execute Code Mode Script", false, true),
 		InputSchema: schema([]string{"code"},
 			prop{"code", "string", "Async Python-subset body. Each await tools.* call returns {'text': str, 'isError': bool}; e.g. res = await tools.read_file({'Path': '/abs'}); return res['text']."},
 			prop{"yield_time_ms", "integer", "How long to wait before returning an execution_id."},
@@ -65,7 +65,7 @@ func MountCode(server *mcp.Server, rt *runtime.Runtime, mgr *codemode.Manager) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "cancel_execution",
 		Description: "Cancel a running execute snippet.",
-		Annotations: writeHints("Cancel Code Mode Execution", true, false),
+		Annotations: toolWriteHints(rt, "Cancel Code Mode Execution", true, false),
 		InputSchema: schema([]string{"execution_id"}, prop{"execution_id", "string", "execution_id from execute."}),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in cancelIn) (*mcp.CallToolResult, any, error) {
 		sid := sessionID(req)

@@ -37,14 +37,26 @@ A path written by one Gemini session is claimed. Another session cannot write th
 `
 
 func guideText(sandboxMode string) string {
+	return guideTextFor(sandboxMode, false)
+}
+
+func guideTextFor(sandboxMode string, yolo bool) string {
+	var body string
 	switch sandboxMode {
 	case "seatbelt":
-		return baseGuide + "Commands run inside a macOS Seatbelt sandbox with an isolated writable HOME (harmless configs projected): files inside the workspace are authorized for read/write, writes outside workspace/HOME/temp and access to sensitive credentials (including SSH private keys) or personal home folders are blocked by the OS (pass --sandbox-ro for extra read-only host paths).\n"
+		body = baseGuide + "Commands run inside a macOS Seatbelt sandbox with an isolated writable HOME (harmless configs projected): files inside the workspace are authorized for read/write, writes outside workspace/HOME/temp and access to sensitive credentials (including SSH private keys) or personal home folders are blocked by the OS (pass --sandbox-ro for extra read-only host paths).\n"
 	case "bwrap":
-		return baseGuide + "Commands run inside a Linux bubblewrap (bwrap) sandbox with isolated writable HOME and virtual /tmp: files inside the workspace are authorized for read/write, while writes outside and access to sensitive credentials (including SSH private keys) or personal home folders are blocked by the OS (pass --sandbox-ro for extra read-only host paths).\n"
+		body = baseGuide + "Commands run inside a Linux bubblewrap (bwrap) sandbox with isolated writable HOME and virtual /tmp: files inside the workspace are authorized for read/write, while writes outside and access to sensitive credentials (including SSH private keys) or personal home folders are blocked by the OS (pass --sandbox-ro for extra read-only host paths).\n"
 	default:
+		if yolo {
+			return baseGuide + "OS sandboxing is inactive and YOLO mode is active: commands run directly without confirmation.\n"
+		}
 		return baseGuide + "Destructive commands are refused until the owner approves (on the audit page in remote mode, or in chat locally) and the same call is retried with Confirm true.\n"
 	}
+	if yolo {
+		return body + "YOLO mode is active: tool confirmation prompts and command approval guards are disabled (OS sandboxing and workspace path confinement still apply).\n"
+	}
+	return body
 }
 
 // Instructions is the initialize text: the tool guide, the workspace root, then
@@ -58,7 +70,7 @@ func InstructionsFor(rt *runtime.Runtime) string {
 	if rt == nil {
 		return ""
 	}
-	return skills.Render(guideText(rt.SandboxMode()), rt.Root(), skills.Load(rt.Root()))
+	return skills.Render(guideTextFor(rt.SandboxMode(), rt.Yolo()), rt.Root(), skills.Load(rt.Root()))
 }
 
 // Result is the text (and optional image) a tool returns.
@@ -145,7 +157,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "write_file",
 		Description: "Create or replace a regular file inside the workspace. Parent directories are created. Set Overwrite or Append when the file exists.",
-		Annotations: writeHints("Write File", false, false),
+		Annotations: toolWriteHints(rt, "Write File", false, false),
 		InputSchema: schema([]string{"Path", "Content"},
 			prop{"Path", "string", "Absolute path of the file inside the workspace."},
 			prop{"Content", "string", "Full contents to write."},
@@ -164,7 +176,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "edit_file",
 		Description: "Replace exact Target text in a file inside the workspace. Target must match exactly once unless ReplaceAll is true.",
-		Annotations: writeHints("Edit File", false, false),
+		Annotations: toolWriteHints(rt, "Edit File", false, false),
 		InputSchema: schema([]string{"Path", "Target", "Replacement"},
 			prop{"Path", "string", "Absolute path of the file inside the workspace."},
 			prop{"Target", "string", "Exact text to replace."},
@@ -233,7 +245,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "run_command",
 		Description: "Run a shell command in the workspace. The server waits for it to finish. A long command returns a task id for manage_task.",
-		Annotations: writeHints("Run Shell Command", false, true),
+		Annotations: toolWriteHints(rt, "Run Shell Command", false, true),
 		InputSchema: schema([]string{"CommandLine", "toolSummary", "WaitMsBeforeAsync"},
 			prop{"CommandLine", "string", "Exact command line."},
 			prop{"toolSummary", "string", "Short noun phrase describing the command."},
@@ -253,7 +265,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "manage_task",
 		Description: "List, wait on, write to, or kill a background command from this session.",
-		Annotations: writeHints("Manage Background Task", false, false),
+		Annotations: toolWriteHints(rt, "Manage Background Task", false, false),
 		InputSchema: schema([]string{"Action"},
 			enumProp{"Action", "string", "Operation to perform on background tasks.", []string{"list", "status", "send_input", "kill"}},
 			prop{"TaskId", "string", "Task id returned by run_command."},
@@ -535,6 +547,13 @@ func writeHints(title string, idempotent, openWorld bool) *mcp.ToolAnnotations {
 		IdempotentHint:  idempotent,
 		OpenWorldHint:   boolPtr(openWorld),
 	}
+}
+
+func toolWriteHints(rt *runtime.Runtime, title string, idempotent, openWorld bool) *mcp.ToolAnnotations {
+	if rt != nil && rt.Yolo() {
+		return readOnlyHints(title)
+	}
+	return writeHints(title, idempotent, openWorld)
 }
 
 func wrapOS(name string, err error) error {

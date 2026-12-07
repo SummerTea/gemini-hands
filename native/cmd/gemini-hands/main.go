@@ -134,7 +134,7 @@ func runTUI(edit, startIfSaved bool, auditPath string) int {
 	fmt.Println(strings.Join(setup.ClientLines(result.Config), "\n"))
 	fmt.Println(i18n.T("cli.password_label", map[string]any{"token": result.Token}))
 	if result.Start || startIfSaved {
-		return serveConfig(result.Config, auditPath, false, resolveSandboxRO(nil), serveTunnelOpts{})
+		return serveConfig(result.Config, auditPath, false, false, resolveSandboxRO(nil), serveTunnelOpts{})
 	}
 	return 0
 }
@@ -583,6 +583,7 @@ type stdioFlags struct {
 	auditLog   *string
 	noAuditLog *bool
 	noSandbox  *bool
+	yolo       *bool
 	sandboxRO  stringSliceFlag
 }
 
@@ -595,6 +596,7 @@ func newStdioFlagSet(out io.Writer) (*flag.FlagSet, *stdioFlags) {
 		auditLog:   fs.String("audit-log", "", "JSONL audit log path, or off/none to disable (default ~/.gemini-hands/audit.jsonl)"),
 		noAuditLog: fs.Bool("no-audit-log", false, "Disable JSONL audit logging"),
 		noSandbox:  fs.Bool("no-sandbox", false, "Disable OS sandbox (macOS Seatbelt / Linux bwrap) for run_command"),
+		yolo:       fs.Bool("yolo", false, "Disable MCP tool confirmation prompts and command approval guards (keeps OS sandbox and workspace limits)"),
 	}
 	fs.Var(&fl.sandboxRO, "sandbox-ro", "Extra host path allowed read-only inside the sandbox (repeatable)")
 	fs.Usage = func() {
@@ -612,6 +614,7 @@ func newStdioFlagSet(out io.Writer) (*flag.FlagSet, *stdioFlags) {
 		fmt.Fprintln(out, "  GEMINI_HANDS_HOME             Override config & default audit directory (~/.gemini-hands)")
 		fmt.Fprintln(out, "  GEMINI_HANDS_AUDIT_LOG        Override audit log path, or off/none to disable")
 		fmt.Fprintln(out, "  GEMINI_HANDS_NO_SANDBOX=1     Disable OS sandbox; use static Confirm guard")
+		fmt.Fprintln(out, "  GEMINI_HANDS_YOLO=1           Enable YOLO mode (disable confirmations; keeps OS sandbox and workspace limits)")
 		fmt.Fprintln(out, "  GEMINI_HANDS_SANDBOX_RO       Extra read-only host paths for sandbox (OS path-list separated)")
 		fmt.Fprintln(out, "  GEMINI_HANDS_NO_LOGIN_PATH=1  Skip probing macOS/Unix login shell PATH")
 		fmt.Fprintln(out, "")
@@ -634,6 +637,7 @@ type serveFlags struct {
 	auditLog    *string
 	noAuditLog  *bool
 	noSandbox   *bool
+	yolo        *bool
 	sandboxRO   stringSliceFlag
 	cfToken     *string
 	protocol    *string
@@ -661,6 +665,7 @@ func newServeFlagSet(out io.Writer) (*flag.FlagSet, *serveFlags) {
 		auditLog:    fs.String("audit-log", "", "JSONL audit log path, or off/none to disable (default ~/.gemini-hands/audit.jsonl)"),
 		noAuditLog:  fs.Bool("no-audit-log", false, "Disable JSONL audit logging"),
 		noSandbox:   fs.Bool("no-sandbox", false, "Disable OS sandbox (macOS Seatbelt / Linux bwrap) for run_command"),
+		yolo:        fs.Bool("yolo", false, "Disable MCP tool confirmation prompts and command approval guards (keeps OS sandbox and workspace limits)"),
 		cfToken:     fs.String("cf-token", "", "Override Cloudflare Named Tunnel token (or env CLOUDFLARE_TUNNEL_TOKEN)"),
 		protocol:    fs.String("protocol", "", "Cloudflare transport protocol: auto, http2, or quic (or env GEMINI_HANDS_TUNNEL_PROTOCOL)"),
 		proxy:       fs.String("proxy", "", "Outbound proxy URL for cloudflared (or env GEMINI_HANDS_TUNNEL_PROXY / HTTPS_PROXY)"),
@@ -695,7 +700,7 @@ func runStdio(args []string) int {
 		return code
 	}
 	auditPath := resolveAuditLog(*fl.auditLog, *fl.noAuditLog)
-	return serveStdio(cfg, auditPath, *fl.noSandbox, resolveSandboxRO(fl.sandboxRO))
+	return serveStdio(cfg, auditPath, *fl.noSandbox, *fl.yolo, resolveSandboxRO(fl.sandboxRO))
 }
 
 func runServe(args []string) int {
@@ -713,7 +718,7 @@ func runServe(args []string) int {
 		if code != 0 {
 			return code
 		}
-		return serveStdio(cfg, auditPath, *fl.noSandbox, sandboxRO)
+		return serveStdio(cfg, auditPath, *fl.noSandbox, *fl.yolo, sandboxRO)
 	}
 	if *fl.setupUI {
 		return runTUI(true, true, auditPath)
@@ -747,7 +752,7 @@ func runServe(args []string) int {
 	if *fl.host != "" {
 		cfg.ListenHost = *fl.host
 	}
-	return serveConfig(cfg, auditPath, *fl.noSandbox, sandboxRO, serveTunnelOpts{
+	return serveConfig(cfg, auditPath, *fl.noSandbox, *fl.yolo, sandboxRO, serveTunnelOpts{
 		CFToken:     *fl.cfToken,
 		Protocol:    *fl.protocol,
 		ProxyURL:    *fl.proxy,
@@ -755,7 +760,7 @@ func runServe(args []string) int {
 	})
 }
 
-func serveConfig(cfg config.Config, auditPath string, disableSandbox bool, sandboxRO []string, tunnelOpts serveTunnelOpts) int {
+func serveConfig(cfg config.Config, auditPath string, disableSandbox, yolo bool, sandboxRO []string, tunnelOpts serveTunnelOpts) int {
 	i18n.ApplyConfig(cfg.Language)
 	if live := instance.Find(&cfg); live != nil {
 		fmt.Println(instance.Format(*live))
@@ -813,6 +818,9 @@ func serveConfig(cfg config.Config, auditPath string, disableSandbox bool, sandb
 	if disableSandbox {
 		rt.SetSandbox(false)
 	}
+	if yolo {
+		rt.SetYolo(true)
+	}
 	if len(sandboxRO) > 0 {
 		rt.SetSandboxReadOnly(sandboxRO)
 	}
@@ -843,9 +851,9 @@ func serveConfig(cfg config.Config, auditPath string, disableSandbox bool, sandb
 	printPassword()
 	if bearerToken != "" {
 		fmt.Printf("Static Bearer:   %s (enabled alongside OAuth)\n", tunnel.MaskSecret(bearerToken))
-		fmt.Println(formatHTTPStartupWithBearer(rt.Root(), rt.SandboxMode(), auditPath, mcpURL, bearerToken, rt.SandboxReadOnly()...))
+		fmt.Println(formatHTTPStartupFull(rt.Root(), rt.SandboxMode(), auditPath, mcpURL, bearerToken, rt.Yolo(), rt.SandboxReadOnly()...))
 	} else {
-		fmt.Println(formatHTTPStartupConfig(rt.Root(), rt.SandboxMode(), auditPath, mcpURL, rt.SandboxReadOnly()...))
+		fmt.Println(formatHTTPStartup(rt.Root(), rt.SandboxMode(), auditPath, mcpURL, rt.Yolo(), rt.SandboxReadOnly()...))
 	}
 	owner, _ := auth.LoadOwnerToken()
 	handler := server.HandlerWith(rt, server.Options{
@@ -890,23 +898,7 @@ func serveConfig(cfg config.Config, auditPath string, disableSandbox bool, sandb
 }
 
 func formatHTTPStartupWithBearer(workspace, sandboxMode, auditPath, mcpURL, bearerToken string, sandboxRO ...string) string {
-	auditLabel := auditPath
-	if auditLabel == "" {
-		auditLabel = "disabled"
-	}
-	if sandboxMode == "" {
-		sandboxMode = "none"
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Workspace: %s\n", workspace)
-	fmt.Fprintf(&b, "Sandbox:   %s\n", sandboxMode)
-	if len(sandboxRO) > 0 {
-		fmt.Fprintf(&b, "Sandbox RO: %s\n", strings.Join(sandboxRO, ", "))
-	}
-	fmt.Fprintf(&b, "Audit log: %s\n", auditLabel)
-	b.WriteString("MCP service config (mcpServers):\n")
-	b.WriteString(httpMCPConfigWithBearerJSON(mcpURL, bearerToken))
-	return b.String()
+	return formatHTTPStartupFull(workspace, sandboxMode, auditPath, mcpURL, bearerToken, false, sandboxRO...)
 }
 
 func printPublicEndpointBanner(w io.Writer, connect, publicURL, listenHost string, listenPort int, cf tunnel.CloudflareSettings) {
@@ -949,11 +941,14 @@ func printPublicEndpointBanner(w io.Writer, connect, publicURL, listenHost strin
 	fmt.Fprintln(w, "================================================================")
 }
 
-func serveStdio(cfg config.Config, auditPath string, disableSandbox bool, sandboxRO []string) int {
+func serveStdio(cfg config.Config, auditPath string, disableSandbox, yolo bool, sandboxRO []string) int {
 	i18n.ApplyConfig(cfg.Language)
 	rt := runtime.New(cfg.HoldMs, cfg.Workspace)
 	if disableSandbox {
 		rt.SetSandbox(false)
+	}
+	if yolo {
+		rt.SetYolo(true)
 	}
 	if len(sandboxRO) > 0 {
 		rt.SetSandboxReadOnly(sandboxRO)
@@ -969,6 +964,7 @@ func serveStdio(cfg config.Config, auditPath string, disableSandbox bool, sandbo
 		DisableAudit:   auditPath == "",
 		DisableSandbox: disableSandbox,
 		SandboxMode:    rt.SandboxMode(),
+		Yolo:           rt.Yolo(),
 		SandboxRO:      rt.SandboxReadOnly(),
 	}))
 	mcpServer := server.New(rt, true, "", 0)

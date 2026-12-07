@@ -56,7 +56,7 @@ func newWithInfo(rt *runtime.Runtime, info func() string) *mcp.Server {
 }
 
 func stdioInfo(rt *runtime.Runtime) string {
-	return fmt.Sprintf(`{"transport":"stdio","local":true,"sandbox":%s}`, jsontext.Quote(rt.SandboxMode()))
+	return fmt.Sprintf(`{"transport":"stdio","local":true,"sandbox":%s,"yolo":%t}`, jsontext.Quote(rt.SandboxMode()), rt.Yolo())
 }
 
 func httpInfo(rt *runtime.Runtime, connect, publicBase, host string, port int) string {
@@ -73,7 +73,8 @@ func httpInfo(rt *runtime.Runtime, connect, publicBase, host string, port int) s
 		`"localMcp":` + jsontext.Quote(local) + `,` +
 		`"publicMcp":` + publicMcp + `,` +
 		`"workspace":` + jsontext.Quote(rt.Workspace) + `,` +
-		`"sandbox":` + jsontext.Quote(rt.SandboxMode()) +
+		`"sandbox":` + jsontext.Quote(rt.SandboxMode()) + `,` +
+		fmt.Sprintf(`"yolo":%t`, rt.Yolo()) +
 		"}"
 }
 
@@ -107,7 +108,7 @@ func HandlerWith(rt *runtime.Runtime, opt Options) http.Handler {
 		base = strings.TrimRight(opt.PublicBase, "/")
 	}
 	remote := opt.Connect != "local"
-	if remote {
+	if remote && (rt == nil || !rt.Yolo()) {
 		rt.SetWebApproval(true, base+"/web")
 	}
 	mcpServer := newWithInfo(rt, func() string {

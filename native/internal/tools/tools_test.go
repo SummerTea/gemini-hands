@@ -41,4 +41,10 @@ func TestGuideTextModes(t *testing.T) {
 	if got := guideText("none"); !strings.Contains(got, "Confirm") {
 		t.Fatalf("unexpected fallback guide: %s", got)
 	}
+	if got := guideTextFor("none", true); !strings.Contains(got, "YOLO mode is active") || strings.Contains(got, "retried with Confirm") {
+		t.Fatalf("unexpected YOLO none guide: %s", got)
+	}
+	if got := guideTextFor("seatbelt", true); !strings.Contains(got, "Seatbelt") || !strings.Contains(got, "YOLO mode is active") || strings.Contains(got, "retried with Confirm") {
+		t.Fatalf("unexpected YOLO seatbelt guide: %s", got)
+	}
 }

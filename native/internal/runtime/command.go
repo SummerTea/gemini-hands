@@ -360,6 +360,9 @@ func waitDone(task *Task, ms int) bool {
 }
 
 func approveCommand(rt *Runtime, session *Session, command string, confirm bool) error {
+	if rt != nil && rt.Yolo() {
+		return nil
+	}
 	required, where := rt.WebApproval()
 	if !required {
 		if rt.SandboxActive() {

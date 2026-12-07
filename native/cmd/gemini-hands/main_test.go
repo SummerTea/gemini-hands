@@ -289,3 +289,63 @@ func TestPrintPublicEndpointBanner(t *testing.T) {
 		t.Fatalf("banner leaked proxy password:\n%s", out)
 	}
 }
+
+func TestYoloFlagsAndStartupFormatting(t *testing.T) {
+	t.Setenv("GEMINI_HANDS_HOME", t.TempDir())
+
+	var stdioBuf bytes.Buffer
+	stdioFS, stdioFl := newStdioFlagSet(&stdioBuf)
+	if err := stdioFS.Parse([]string{"--yolo", "--workspace", "/work/demo"}); err != nil {
+		t.Fatalf("stdio --yolo parse: %v", err)
+	}
+	if !*stdioFl.yolo {
+		t.Fatal("expected stdio --yolo flag to be true")
+	}
+
+	var serveBuf bytes.Buffer
+	serveFS, serveFl := newServeFlagSet(&serveBuf)
+	if err := serveFS.Parse([]string{"--yolo", "--port", "8080"}); err != nil {
+		t.Fatalf("serve --yolo parse: %v", err)
+	}
+	if !*serveFl.yolo {
+		t.Fatal("expected serve --yolo flag to be true")
+	}
+
+	yoloConfig := stdioMCPConfigJSON(stdioStartupOptions{
+		Command:   "gemini-hands",
+		Workspace: "/work/demo",
+		Yolo:      true,
+	})
+	if !strings.Contains(yoloConfig, `"--yolo"`) {
+		t.Fatalf("expected --yolo in stdio MCP config JSON:\n%s", yoloConfig)
+	}
+	stdioSummary := formatStdioStartup(stdioStartupOptions{
+		Command:     "gemini-hands",
+		Workspace:   "/work/demo",
+		SandboxMode: "seatbelt",
+		Yolo:        true,
+	})
+	if !strings.Contains(stdioSummary, "Mode:      yolo (confirmations disabled)") {
+		t.Fatalf("missing YOLO mode line in stdio summary:\n%s", stdioSummary)
+	}
+	httpSummary := formatHTTPStartup("/work/demo", "none", "", "https://example.ts.net/mcp", true)
+	if !strings.Contains(httpSummary, "Mode:      yolo (confirmations disabled)") {
+		t.Fatalf("missing YOLO mode line in http summary:\n%s", httpSummary)
+	}
+	httpBearerSummary := formatHTTPStartupFull("/work/demo", "none", "", "https://example.ts.net/mcp", "gh_secret_123", true)
+	if !strings.Contains(httpBearerSummary, "Mode:      yolo (confirmations disabled)") || !strings.Contains(httpBearerSummary, "Bearer gh_secret_123") {
+		t.Fatalf("unexpected http bearer YOLO summary:\n%s", httpBearerSummary)
+	}
+
+	var helpBuf bytes.Buffer
+	stdioHelpFS, _ := newStdioFlagSet(&helpBuf)
+	_ = stdioHelpFS.Parse([]string{"-h"})
+	if !strings.Contains(helpBuf.String(), "GEMINI_HANDS_YOLO=1") {
+		t.Fatalf("stdio -h missing GEMINI_HANDS_YOLO=1:\n%s", helpBuf.String())
+	}
+	for _, lang := range []string{"en", "zh"} {
+		if !strings.Contains(i18n.TLang(lang, "cli.help", nil), "GEMINI_HANDS_YOLO=1") {
+			t.Fatalf("cli.help (%s) missing GEMINI_HANDS_YOLO=1", lang)
+		}
+	}
+}

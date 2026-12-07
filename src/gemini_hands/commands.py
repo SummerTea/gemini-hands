@@ -157,6 +157,8 @@ def _head_tail(text: str) -> str:
 
 
 def _check_command_approval(runtime: Runtime, session: Session, command: str, confirm: bool) -> None:
+    if runtime.yolo_active():
+        return
     if not runtime.require_web_approval:
         if runtime.sandbox_active():
             return
