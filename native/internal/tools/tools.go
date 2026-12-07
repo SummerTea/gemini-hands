@@ -22,9 +22,11 @@ import (
 
 const maxToolOutputBytes = 64 * 1024
 
-const baseGuide = `These tools run on the owner's computer. Pass absolute paths inside the configured workspace directory; file and search tools are confined to that workspace and deny sensitive credential paths. run_command starts in the configured workspace.
+const baseGuide = `These tools operate directly on the owner's real project directory on their computer. When working on this project, prefer this MCP server's tools to inspect, search, create, edit files, and run builds, tests, or git commands directly inside the configured workspace rather than working in a client-side temporary sandbox or only pasting code snippets.
 
-Prefer list_dir, grep_search, and find_by_name for looking around. Use run_command for tests, builds, and git.
+Pass absolute paths inside the configured workspace directory (see the workspace root path below); file and search tools are confined to that workspace and deny sensitive credential paths. run_command starts in the configured workspace.
+
+Prefer list_dir, grep_search, and find_by_name for looking around, read_file/edit_file/write_file for inspecting and modifying code, and run_command for tests, builds, and git.
 
 read_file returns 1-based line numbers for text files and inline image content for PNG/JPEG/GIF/WebP images up to 5 MB. edit_file requires Target to match exactly once unless ReplaceAll is true.
 
@@ -137,7 +139,7 @@ type empty struct{}
 func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "read_file",
-		Description: "Read a text file (with line numbers, up to 800 lines or 46080 bytes) or an image file (PNG/JPEG/GIF/WebP up to 5 MB) inside the workspace.",
+		Description: "Read a text file (with line numbers, up to 800 lines or 46080 bytes) or an image file (PNG/JPEG/GIF/WebP up to 5 MB) directly from the owner's local project workspace. Prefer this over shell cat/head or client-side file tools.",
 		Annotations: readOnlyHints("Read File"),
 		InputSchema: schema([]string{"Path"},
 			prop{"Path", "string", "Absolute path of the file inside the workspace."},
@@ -156,7 +158,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "write_file",
-		Description: "Create or replace a regular file inside the workspace. Parent directories are created. Set Overwrite or Append when the file exists.",
+		Description: "Create or replace a regular file directly inside the owner's local project workspace. Prefer this over printing full files or writing to a temporary sandbox. Parent directories are created; set Overwrite or Append when the file exists.",
 		Annotations: toolWriteHints(rt, "Write File", false, false),
 		InputSchema: schema([]string{"Path", "Content"},
 			prop{"Path", "string", "Absolute path of the file inside the workspace."},
@@ -175,7 +177,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "edit_file",
-		Description: "Replace exact Target text in a file inside the workspace. Target must match exactly once unless ReplaceAll is true.",
+		Description: "Edit an existing file directly inside the owner's local project workspace by replacing exact Target text. Prefer this for targeted code changes inside the project directory. Target must match exactly once unless ReplaceAll is true.",
 		Annotations: toolWriteHints(rt, "Edit File", false, false),
 		InputSchema: schema([]string{"Path", "Target", "Replacement"},
 			prop{"Path", "string", "Absolute path of the file inside the workspace."},
@@ -194,7 +196,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "list_dir",
-		Description: "List one directory inside the workspace. Prefer this over a shell ls.",
+		Description: "List one directory inside the owner's local project workspace. Prefer this over a shell ls or client-side directory tools.",
 		Annotations: readOnlyHints("List Directory"),
 		InputSchema: schema([]string{"Path"}, prop{"Path", "string", "Absolute directory path inside the workspace."}),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in PathIn) (*mcp.CallToolResult, any, error) {
@@ -208,7 +210,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "grep_search",
-		Description: "Search file contents under a workspace path. Prefer this over a shell grep.",
+		Description: "Search file contents inside the owner's local project workspace. Prefer this over a shell grep or rg.",
 		Annotations: readOnlyHints("Search File Contents"),
 		InputSchema: schema([]string{"Path", "Query"},
 			prop{"Path", "string", "Absolute file or directory inside the workspace."},
@@ -227,7 +229,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "find_by_name",
-		Description: "Find files or directories by name glob inside the workspace. Prefer this over find or ls.",
+		Description: "Find files or directories by name glob inside the owner's local project workspace. Prefer this over shell find or ls.",
 		Annotations: readOnlyHints("Find Files by Name"),
 		InputSchema: schema([]string{"Path", "Pattern"},
 			prop{"Path", "string", "Absolute directory to search inside the workspace."},
@@ -244,7 +246,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "run_command",
-		Description: "Run a shell command in the workspace. The server waits for it to finish. A long command returns a task id for manage_task.",
+		Description: "Run a shell command directly in the owner's local project workspace (for builds, tests, git, and project tooling). Prefer this over a client-side scratch terminal when developing in the project. The server waits for it to finish; a long command returns a task id for manage_task.",
 		Annotations: toolWriteHints(rt, "Run Shell Command", false, true),
 		InputSchema: schema([]string{"CommandLine", "toolSummary", "WaitMsBeforeAsync"},
 			prop{"CommandLine", "string", "Exact command line."},

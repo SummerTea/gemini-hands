@@ -20,9 +20,11 @@ MAX_TOOL_OUTPUT_BYTES = 64 * 1024
 _OUTPUT_SUFFIX = "\n\n<output truncated at 64 KB to protect context; narrow your query or paginate>"
 
 _BASE_GUIDE = """\
-These tools run on the owner's computer. Pass absolute paths inside the configured workspace directory; file and search tools are confined to that workspace and deny sensitive credential paths. run_command starts in the configured workspace.
+These tools operate directly on the owner's real project directory on their computer. When working on this project, prefer this MCP server's tools to inspect, search, create, edit files, and run builds, tests, or git commands directly inside the configured workspace rather than working in a client-side temporary sandbox or only pasting code snippets.
 
-Prefer list_dir, grep_search, and find_by_name for looking around. Use run_command for tests, builds, and git.
+Pass absolute paths inside the configured workspace directory (see the workspace root path below); file and search tools are confined to that workspace and deny sensitive credential paths. run_command starts in the configured workspace.
+
+Prefer list_dir, grep_search, and find_by_name for looking around, read_file/edit_file/write_file for inspecting and modifying code, and run_command for tests, builds, and git.
 
 read_file returns 1-based line numbers for text files and inline image content for PNG/JPEG/GIF/WebP images up to 5 MB. edit_file requires Target to match exactly once unless ReplaceAll is true.
 
@@ -100,7 +102,7 @@ def instructions(workspace: Path, runtime: Runtime | None = None) -> str:
 def mount_tools(server: MCPServer, runtime: Runtime) -> None:
     @server.tool(
         name="read_file",
-        description="Read a text file (with line numbers, up to 800 lines or 46080 bytes) or an image file (PNG/JPEG/GIF/WebP up to 5 MB) inside the workspace.",
+        description="Read a text file (with line numbers, up to 800 lines or 46080 bytes) or an image file (PNG/JPEG/GIF/WebP up to 5 MB) directly from the owner's local project workspace. Prefer this over shell cat/head or client-side file tools.",
         annotations=_read_only("Read File"),
     )
     async def read_file(
@@ -141,7 +143,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
 
     @server.tool(
         name="write_file",
-        description="Create or replace a regular file inside the workspace. Parent directories are created. Set Overwrite or Append when the file exists.",
+        description="Create or replace a regular file directly inside the owner's local project workspace. Prefer this over printing full files or writing to a temporary sandbox. Parent directories are created; set Overwrite or Append when the file exists.",
         annotations=_write_for(runtime, "Write File", idempotent=False, open_world=False),
     )
     async def write_file(
@@ -159,7 +161,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
 
     @server.tool(
         name="edit_file",
-        description="Replace exact Target text in a file inside the workspace. Target must match exactly once unless ReplaceAll is true.",
+        description="Edit an existing file directly inside the owner's local project workspace by replacing exact Target text. Prefer this for targeted code changes inside the project directory. Target must match exactly once unless ReplaceAll is true.",
         annotations=_write_for(runtime, "Edit File", idempotent=False, open_world=False),
     )
     async def edit_file(
@@ -177,7 +179,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
 
     @server.tool(
         name="list_dir",
-        description="List one directory inside the workspace. Prefer this over a shell ls.",
+        description="List one directory inside the owner's local project workspace. Prefer this over a shell ls or client-side directory tools.",
         annotations=_read_only("List Directory"),
     )
     async def list_dir(
@@ -188,7 +190,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
 
     @server.tool(
         name="grep_search",
-        description="Search file contents under a workspace path. Prefer this over a shell grep.",
+        description="Search file contents inside the owner's local project workspace. Prefer this over a shell grep or rg.",
         annotations=_read_only("Search File Contents"),
     )
     async def grep_search(
@@ -204,7 +206,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
 
     @server.tool(
         name="find_by_name",
-        description="Find files or directories by name glob inside the workspace. Prefer this over find or ls.",
+        description="Find files or directories by name glob inside the owner's local project workspace. Prefer this over shell find or ls.",
         annotations=_read_only("Find Files by Name"),
     )
     async def find_by_name(
@@ -216,7 +218,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
 
     @server.tool(
         name="run_command",
-        description="Run a shell command in the workspace. The server waits for it to finish. A long command returns a task id for manage_task.",
+        description="Run a shell command directly in the owner's local project workspace (for builds, tests, git, and project tooling). Prefer this over a client-side scratch terminal when developing in the project. The server waits for it to finish; a long command returns a task id for manage_task.",
         annotations=_write_for(runtime, "Run Shell Command", idempotent=False, open_world=True),
     )
     async def run_command(
@@ -253,7 +255,7 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
 
     @server.tool(
         name="execute",
-        description="Run an isolated async Python snippet that can await tools.* to batch many local operations in one call.",
+        description="Run an isolated async Python snippet that awaits this MCP's tools.* to batch many local project workspace operations in one call.",
         annotations=_write_for(runtime, "Execute Code Mode Script", idempotent=False, open_world=True),
     )
     async def execute(

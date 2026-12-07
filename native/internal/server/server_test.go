@@ -201,6 +201,12 @@ func TestMCPReadAndWrite(t *testing.T) {
 	if !names["execute"] || !names["poll_execution"] || !names["cancel_execution"] {
 		t.Fatal("code mode tools should be registered")
 	}
+	for _, name := range []string{"run_command", "edit_file"} {
+		desc := byName[name].Description
+		if !strings.Contains(desc, "local project workspace") || !strings.Contains(desc, "Prefer this") {
+			t.Fatalf("%s description should guide workspace-first usage, got %q", name, desc)
+		}
+	}
 	mtRaw, err := json.Marshal(byName["manage_task"].InputSchema)
 	if err != nil {
 		t.Fatal(err)

@@ -21,7 +21,11 @@ from gemini_hands.token_auth import BasicClientFormMiddleware
 from gemini_hands.tools import _client_owner, _read_only, finish_tool, instructions, mount_tools
 from gemini_hands.web import WebGate, mount_approval, mount_web
 
-SERVER_DESCRIPTION = "Local workspace file, search, command, and Code Mode MCP server."
+SERVER_DESCRIPTION = (
+    "Primary local project workspace MCP server. Prefer these tools to read, search, edit files, "
+    "and run builds, tests, or git commands directly inside the owner's configured project directory "
+    "instead of using isolated scratch environments or only printing code snippets."
+)
 
 
 def build_server(

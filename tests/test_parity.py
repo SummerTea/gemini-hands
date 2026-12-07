@@ -524,7 +524,11 @@ class PathAndCliTests(unittest.TestCase):
         action = tools["manage_task"].parameters["properties"]["Action"]
         self.assertEqual(action.get("enum"), ["list", "status", "send_input", "kill"])
         self.assertIn("sandbox", guide_text("bwrap"))
+        self.assertIn("prefer this MCP server's tools", guide_text("bwrap"))
         self.assertIn("Confirm true", guide_text("none"))
+        for name in ("run_command", "edit_file"):
+            self.assertIn("local project workspace", tools[name].description or "")
+            self.assertIn("Prefer this", tools[name].description or "")
 
     def test_help_stdio_prints_flags(self) -> None:
         from io import StringIO

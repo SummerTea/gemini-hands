@@ -57,6 +57,15 @@ func TestGuideTextModes(t *testing.T) {
 	if got := guideText("none"); !strings.Contains(got, "same client share those claims") || !strings.Contains(got, "Local and stdio") {
 		t.Fatalf("guide missing oauth claim sharing: %s", got)
 	}
+	for _, mode := range []string{"seatbelt", "none"} {
+		got := guideText(mode)
+		if !strings.Contains(got, "prefer this MCP server's tools") || !strings.Contains(got, "configured workspace") {
+			t.Fatalf("expected workspace-first guidance in %s guide: %s", mode, got)
+		}
+		if mode == "none" && strings.Contains(got, "/tmp") {
+			t.Fatalf("static none guide must not embed host paths: %s", got)
+		}
+	}
 }
 
 func TestClaimOwnerFromBearerToken(t *testing.T) {
