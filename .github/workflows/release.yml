@@ -1,86 +1,121 @@
-# PyInstaller binaries. The Go native matrix is native.yml. A v* tag
-# attaches gemini-hands-go-* next to these files; the names do not overlap.
-name: Release binaries
+name: Build & Release
 
 on:
+  pull_request:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  test:
+    name: unit tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.11"
+          cache-dependency-path: go.sum
+
+      - name: Test
+        run: go test ./...
+
   build:
     name: ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
-    # Ubuntu 24.04 ships CPython 3.12 linked to glibc 2.38. PyInstaller would
-    # bundle that interpreter, and the binary then fails on RHEL 9 (glibc 2.34).
-    # uv's standalone CPython only needs glibc 2.17.
-    env:
-      UV_PYTHON_PREFERENCE: only-managed
+    runs-on: ubuntu-22.04
+    needs: test
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - goos: linux
+            goarch: amd64
             target: linux-x86_64
-          - os: ubuntu-24.04-arm
+            artifact: gemini-hands-linux-x86_64
+          - goos: linux
+            goarch: arm64
             target: linux-aarch64
-          - os: macos-15
+            artifact: gemini-hands-linux-aarch64
+          - goos: darwin
+            goarch: arm64
             target: macos-arm64
+            artifact: gemini-hands-macos-arm64
+          - goos: darwin
+            goarch: amd64
+            target: macos-amd64
+            artifact: gemini-hands-macos-amd64
+          - goos: windows
+            goarch: amd64
+            target: windows-x86_64
+            artifact: gemini-hands-windows-x86_64.exe
     steps:
       - uses: actions/checkout@v4
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-go@v5
         with:
-          python-version: "3.12"
-          enable-cache: true
+          go-version: "1.26.11"
+          cache-dependency-path: go.sum
 
-      - name: Install the project
+      - name: Build a static binary
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
         run: |
           set -euo pipefail
-          uv sync --frozen
-          uv run python -c 'import sys; prefix = sys.base_prefix; assert "cpython-" in prefix, prefix; print(prefix)'
+          mkdir -p dist
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME}"
+          else
+            version="dev-${GITHUB_SHA::7}"
+          fi
+          go build -trimpath \
+            -ldflags "-s -w -X github.com/luckfu/gemini-hands/internal/version.Version=${version}" \
+            -o "dist/${{ matrix.artifact }}" \
+            ./cmd/gemini-hands
 
-      - name: Build the one-file executable
-        run: uv run --with pyinstaller pyinstaller --noconfirm --clean packaging/gemini-hands.spec
-
-      - name: Smoke-test the executable
-        shell: bash
+      - name: Check the binary format
         run: |
           set -euo pipefail
-          bin="dist/gemini-hands"
+          bin="dist/${{ matrix.artifact }}"
+          file "$bin"
+          case "${{ matrix.target }}" in
+            linux-*)
+              file "$bin" | grep -q 'statically linked'
+              ;;
+            macos-arm64)
+              file "$bin" | grep -q 'arm64'
+              ;;
+            macos-amd64)
+              file "$bin" | grep -q 'x86_64'
+              ;;
+            windows-*)
+              file "$bin" | grep -q 'PE32+'
+              ;;
+          esac
+
+      - name: Smoke-test the Linux x86_64 binary
+        if: matrix.target == 'linux-x86_64'
+        run: |
+          set -euo pipefail
+          bin="dist/${{ matrix.artifact }}"
           chmod +x "$bin"
+          "$bin" version
           "$bin" --help >/dev/null
-          printf '%s\n' '{"code":"print(6 * 7)"}' | "$bin" --gemini-hands-code-worker > worker.out
-          if ! grep -q '"line": "42"' worker.out; then
-            echo "code worker output:" >&2
-            cat worker.out >&2
-            exit 1
-          fi
-
-      - name: Smoke-test on glibc 2.34
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          docker run --rm -v "$PWD/dist/gemini-hands:/opt/gemini-hands:ro" almalinux:9 \
-            bash -lc 'cp /opt/gemini-hands /tmp/gemini-hands && chmod +x /tmp/gemini-hands && /tmp/gemini-hands --help >/dev/null'
-          printf '%s\n' '{"code":"print(6 * 7)"}' \
-            | docker run --rm -i -v "$PWD/dist/gemini-hands:/opt/gemini-hands:ro" almalinux:9 \
-              bash -lc 'cp /opt/gemini-hands /tmp/gemini-hands && chmod +x /tmp/gemini-hands && /tmp/gemini-hands --gemini-hands-code-worker' \
-            > worker-glibc.out
-          if ! grep -q '"line": "42"' worker-glibc.out; then
-            echo "glibc 2.34 worker output:" >&2
-            cat worker-glibc.out >&2
-            exit 1
-          fi
+          out=$("$bin" stdio --help 2>&1 || true)
+          printf '%s\n' "$out" | grep -q workspace
 
       - uses: actions/upload-artifact@v4
         with:
-          name: gemini-hands-${{ matrix.target }}
-          path: dist/gemini-hands
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
           if-no-files-found: error
 
   release:
@@ -88,6 +123,8 @@ jobs:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -101,19 +138,25 @@ jobs:
           mkdir -p release
           for dir in artifacts/gemini-hands-*; do
             name=$(basename "$dir")
-            install -m 0755 "$dir/gemini-hands" "release/$name"
+            src=$(find "$dir" -type f -print -quit)
+            install -m 0755 "$src" "release/$name"
           done
           ls -l release
 
-      - name: Create or update the release
+      - name: Attach the binaries to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          notes='Single-file builds for Linux (x86_64, aarch64) and macOS (Apple Silicon). chmod +x the file and put it on PATH. Python and uv are not required. Linux binaries run on glibc 2.34 or newer. The macOS binary is unsigned.'
-          if ! gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release create "$tag" --repo "$GH_REPO" --title "$tag" --notes "$notes"
-          fi
+          notes='Single-file Go builds for Linux (x86_64, aarch64), macOS (Apple Silicon, Intel), and Windows (x86_64). Includes OAuth, Tailscale Funnel / Cloudflare tunnels, OS sandboxing (Seatbelt / bwrap), Bubble Tea setup UI, and pure-Go Code Mode (no CPython required; no class, with, match, yield, walrus assignments, or decorators; re uses Go RE2). chmod +x the Unix files. macOS binaries are unsigned. Linux binaries are statically linked (CGO_ENABLED=0).'
+          for _ in 1 2 3 4 5; do
+            if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+              break
+            fi
+            gh release create "$tag" --repo "$GH_REPO" --title "$tag" --notes "$notes" && break
+            sleep 2
+          done
+          gh release view "$tag" --repo "$GH_REPO" >/dev/null
           gh release upload "$tag" --repo "$GH_REPO" release/* --clobber
