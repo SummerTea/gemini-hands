@@ -525,7 +525,15 @@ class PathAndCliTests(unittest.TestCase):
         self.assertEqual(action.get("enum"), ["list", "status", "send_input", "kill"])
         self.assertIn("sandbox", guide_text("bwrap"))
         self.assertIn("prefer this MCP server's tools", guide_text("bwrap"))
+        self.assertIn("workspace_context", guide_text("bwrap"))
         self.assertIn("Confirm true", guide_text("none"))
+        ws_ctx = tools["workspace_context"]
+        self.assertEqual(ws_ctx.annotations.title, "Workspace Context")
+        self.assertTrue(ws_ctx.annotations.read_only_hint)
+        self.assertFalse(ws_ctx.annotations.destructive_hint)
+        self.assertTrue(ws_ctx.annotations.idempotent_hint)
+        self.assertFalse(ws_ctx.annotations.open_world_hint)
+        self.assertIn("Call this tool first", ws_ctx.description or "")
         for name in ("run_command", "edit_file"):
             self.assertIn("local project workspace", tools[name].description or "")
             self.assertIn("Prefer this", tools[name].description or "")

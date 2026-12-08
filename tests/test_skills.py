@@ -11,9 +11,13 @@ from gemini_hands.runtime import Runtime
 from gemini_hands.server import build_server, build_stdio_server
 from gemini_hands.skills import (
     INSTRUCTION_BUDGET,
+    MAX_CONTEXT_JSON_BYTES,
+    MAX_CONVENTION_CONTENT_BYTES,
     CapabilityIndex,
     Convention,
+    ConventionContext,
     Skill,
+    WorkspaceContext,
     render_instructions,
 )
 from gemini_hands.tools import INSTRUCTIONS, guide_text
@@ -251,8 +255,8 @@ class SkillIndexTests(unittest.TestCase):
             second = runtime.capability_index()
             self.assertIsNot(second, first)
             self.assertEqual(second.skills[0].description, "Changed skill")
-            self.assertIn("Demo skill", server.instructions or "")
-            self.assertNotIn("Changed skill", server.instructions or "")
+            self.assertIn("Changed skill", server.instructions or "")
+            self.assertNotIn("Demo skill", server.instructions or "")
 
     def test_http_and_stdio_share_the_index_and_list_skills(self) -> None:
         with tempfile.TemporaryDirectory() as workspace:
@@ -274,9 +278,189 @@ class SkillIndexTests(unittest.TestCase):
             for server, runtime in ((http, http_runtime), (stdio, stdio_runtime)):
                 names = {tool.name for tool in server._tool_manager.list_tools()}
                 self.assertIn("list_skills", names)
+                self.assertIn("workspace_context", names)
                 payload = json.loads(_tool_text(server, "list_skills"))
                 self.assertEqual(payload, json.loads(runtime.capability_index().to_json()))
                 self.assertEqual(payload["skills"][0]["description"], "Demo skill")
+                ctx_payload = json.loads(_tool_text(server, "workspace_context"))
+                self.assertEqual(ctx_payload["conventions"][0]["content"], "claude only\nCLAUDE_BODY\n")
+                self.assertIs(ctx_payload["conventions"][0]["truncated"], False)
+                self.assertNotIn("SKILL_BODY", json.dumps(ctx_payload))
+
+    def test_workspace_context_empty_live_reload_and_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as parent_dir:
+            parent = Path(parent_dir).resolve()
+            empty_ws = parent / "empty"
+            empty_ws.mkdir()
+            empty_ctx = json.loads(Runtime(1000, empty_ws).workspace_context().to_json())
+            self.assertEqual(
+                empty_ctx,
+                {"workspace": str(empty_ws), "conventions": [], "skills": [], "omitted": 0},
+            )
+
+            ws = parent / "ws"
+            ws.mkdir()
+            agents = ws / "AGENTS.md"
+            claude = ws / "CLAUDE.md"
+            agents.write_text("rules v1\n", encoding="utf-8")
+            claude.write_text("claude v1\n", encoding="utf-8")
+            skill_path = _write_skill(ws, "demo", "---\nname: demo\ndescription: Skill v1\n---\nSKILL_SECRET\n")
+            config = parse_config({"connect": "local", "listenPort": 7676, "workspace": str(ws)})
+            http, _ = build_server(config, resolve_endpoint(config))
+            stdio, _ = build_stdio_server(1000, str(ws))
+
+            for server in (http, stdio):
+                payload = json.loads(_tool_text(server, "workspace_context"))
+                self.assertEqual([c["name"] for c in payload["conventions"]], ["AGENTS.md", "CLAUDE.md"])
+                self.assertEqual(payload["conventions"][0]["content"], "rules v1\n")
+                self.assertEqual(payload["conventions"][1]["content"], "claude v1\n")
+                self.assertEqual(payload["skills"][0]["description"], "Skill v1")
+                self.assertNotIn("SKILL_SECRET", json.dumps(payload))
+                self.assertNotIn("rules v1", _tool_text(server, "list_skills"))
+                self.assertNotIn("rules v1", server.instructions or "")
+
+            # Edit AGENTS.md and SKILL.md without restarting servers (even same-size AGENTS.md).
+            agents.write_text("rules v2\n", encoding="utf-8")
+            _bump_mtime(agents)
+            skill_path.write_text("---\nname: demo\ndescription: Skill v2\n---\nSKILL_SECRET_2\n", encoding="utf-8")
+            _bump_mtime(skill_path)
+
+            for server in (http, stdio):
+                payload = json.loads(_tool_text(server, "workspace_context"))
+                self.assertEqual(payload["conventions"][0]["content"], "rules v2\n")
+                self.assertEqual(payload["skills"][0]["description"], "Skill v2")
+                self.assertNotIn("SKILL_SECRET_2", json.dumps(payload))
+
+            # Escaped symlink and sensitive AGENTS.md are skipped cleanly.
+            outside = parent / "outside.md"
+            outside.write_text("OUTSIDE_SECRET\n", encoding="utf-8")
+            agents.unlink()
+            os.symlink(outside, agents)
+            claude.unlink()
+            os.symlink(ws / "CLAUDE.md.missing", claude)
+            escaped_payload = json.loads(_tool_text(http, "workspace_context"))
+            self.assertEqual(escaped_payload["conventions"], [])
+            self.assertNotIn("OUTSIDE_SECRET", json.dumps(escaped_payload))
+
+            agents.unlink()
+            agents.write_text("SENSITIVE_SECRET\n", encoding="utf-8")
+            previous = os.environ.get("GEMINI_HANDS_HOME")
+            os.environ["GEMINI_HANDS_HOME"] = str(agents)
+            self.addCleanup(_restore_env, "GEMINI_HANDS_HOME", previous)
+            sensitive_payload = json.loads(_tool_text(http, "workspace_context"))
+            self.assertEqual(sensitive_payload["conventions"], [])
+            self.assertNotIn("SENSITIVE_SECRET", json.dumps(sensitive_payload))
+
+    def test_workspace_context_truncation_binary_and_json_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace).resolve()
+            # 16 KiB per-file truncation without splitting multi-byte UTF-8.
+            for unit in ("中", "🚀"):
+                body = "a" + (unit * (MAX_CONVENTION_CONTENT_BYTES // len(unit.encode("utf-8")) + 10))
+                (root / "AGENTS.md").write_text(body, encoding="utf-8")
+                _bump_mtime(root / "AGENTS.md")
+                payload = json.loads(Runtime(1000, root).workspace_context().to_json())
+                conv = payload["conventions"][0]
+                self.assertIs(conv["truncated"], True)
+                self.assertLessEqual(len(conv["content"].encode("utf-8")), MAX_CONVENTION_CONTENT_BYTES)
+                self.assertNotIn("\ufffd", conv["content"])
+
+            # Binary convention file is not inlined.
+            (root / "AGENTS.md").write_bytes(b"ELF\x00binary-bytes")
+            _bump_mtime(root / "AGENTS.md")
+            bin_payload = json.loads(Runtime(1000, root).workspace_context().to_json())
+            self.assertEqual(bin_payload["conventions"][0]["content"], "Binary file. It was not inlined.")
+            self.assertIs(bin_payload["conventions"][0]["truncated"], True)
+
+        # 56 KiB total budget trims skills into omitted first, then trims convention contents under tight cap.
+        conventions = (
+            ConventionContext("AGENTS.md", "/work/AGENTS.md", "中" * 4000, False),
+            ConventionContext("CLAUDE.md", "/work/CLAUDE.md", "🚀" * 2000, False),
+        )
+        skills = tuple(
+            Skill(f"s{i:04d}", "d" * 120, "/work/" + ("p" * 2000) + f"/{i}")
+            for i in range(40)
+        )
+        wide = WorkspaceContext("/work", conventions, skills, 0)
+        wide_raw = wide.to_json()
+        self.assertLessEqual(len(wide_raw.encode("utf-8")), MAX_CONTEXT_JSON_BYTES)
+        wide_payload = json.loads(wide_raw)
+        self.assertGreater(wide_payload["omitted"], 0)
+        self.assertLess(len(wide_payload["skills"]), 40)
+        self.assertIs(wide_payload["conventions"][0]["truncated"], False)
+
+        tight_raw = wide.json_within(400)
+        self.assertLessEqual(len(tight_raw.encode("utf-8")), 400)
+        tight_payload = json.loads(tight_raw)
+        self.assertEqual(tight_payload["skills"], [])
+        self.assertEqual(tight_payload["omitted"], 40)
+        self.assertTrue(all(item["truncated"] for item in tight_payload["conventions"]))
+        for item in tight_payload["conventions"]:
+            self.assertNotIn("\ufffd", item["content"])
+
+    def test_http_initialize_refreshes_instructions_across_sessions(self) -> None:
+        import asyncio
+        import socket
+        import threading
+
+        import uvicorn
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+
+        from gemini_hands.server import http_app
+
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as workspace:
+            os.environ["GEMINI_HANDS_HOME"] = home
+            self.addCleanup(_restore_env, "GEMINI_HANDS_HOME", None)
+            root = Path(workspace).resolve()
+            agents = root / "AGENTS.md"
+            agents.write_text("initial agents\n", encoding="utf-8")
+            skill = _write_skill(root, "live", "---\nname: live\ndescription: Initial live desc\n---\n")
+
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = int(sock.getsockname()[1])
+            cfg = parse_config({"connect": "local", "listenPort": port, "holdMs": 2000, "workspace": str(root)})
+            app, _ep, _rt = http_app(cfg)
+            uv_srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+            uv_srv.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+            thread = threading.Thread(target=uv_srv.run, daemon=True)
+            thread.start()
+            self.addCleanup(lambda: setattr(uv_srv, "should_exit", True))
+            for _ in range(50):
+                try:
+                    with socket.create_connection(("127.0.0.1", port), 0.2):
+                        break
+                except OSError:
+                    import time
+                    time.sleep(0.1)
+
+            async def run_sessions() -> None:
+                url = f"http://127.0.0.1:{port}/mcp"
+                async with streamable_http_client(url) as (read, write):
+                    async with ClientSession(read, write) as sess1:
+                        init1 = await sess1.initialize()
+                        self.assertIn("Initial live desc", init1.instructions or "")
+                        self.assertIn("workspace_context", init1.instructions or "")
+                        ctx1 = json.loads(_extract_text(await sess1.call_tool("workspace_context", {})))
+                        self.assertEqual(ctx1["conventions"][0]["content"], "initial agents\n")
+
+                        agents.write_text("updated agents\n", encoding="utf-8")
+                        _bump_mtime(agents)
+                        skill.write_text("---\nname: live\ndescription: Updated live desc\n---\n", encoding="utf-8")
+                        _bump_mtime(skill)
+
+                        ctx_after = json.loads(_extract_text(await sess1.call_tool("workspace_context", {})))
+                        self.assertEqual(ctx_after["conventions"][0]["content"], "updated agents\n")
+                        self.assertEqual(ctx_after["skills"][0]["description"], "Updated live desc")
+
+                async with streamable_http_client(url) as (read, write):
+                    async with ClientSession(read, write) as sess2:
+                        init2 = await sess2.initialize()
+                        self.assertIn("Updated live desc", init2.instructions or "")
+                        self.assertNotIn("Initial live desc", init2.instructions or "")
+
+            asyncio.run(run_sessions())
 
 
 def _write_skill(root: Path, directory: str, body: str, tree: str = ".agents/skills") -> Path:
@@ -298,6 +482,15 @@ def _tool_text(server, name: str) -> str:
 
     result = asyncio.run(server.call_tool(name, {}))
     return "".join(block.text for block in result.content if getattr(block, "type", "") == "text")
+
+
+def _extract_text(result: object) -> str:
+    return "".join(block.text for block in result.content if getattr(block, "type", "") == "text")  # type: ignore[attr-defined]
+
+
+def _bump_mtime(path: Path) -> None:
+    info = path.stat()
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 2_000_000_000))
 
 
 def _restore_env(name: str, previous: str | None) -> None:

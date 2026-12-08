@@ -27,11 +27,11 @@ ZH: dict[str, str] = {
   gemini-hands version                     显示版本
   gemini-hands help <子命令>               查看子命令详细参数（如 help stdio / help serve）
 
-提供的 13 个 MCP 工具:
+提供的 14 个 MCP 工具:
   文件/目录: read_file, write_file, edit_file, list_dir, grep_search, find_by_name
   命令/后台: run_command, manage_task (list/status/send_input/kill)
   代码编排:  execute, poll_execution, cancel_execution（隔离 Python 子集调用 tools.*）
-  元信息:    list_skills, server_info
+  元信息:    workspace_context, list_skills, server_info
 
 环境变量:
   GEMINI_HANDS_HOME            配置与默认审计日志目录（默认 ~/.gemini-hands）
@@ -226,11 +226,11 @@ Commands:
   gemini-hands version                     Print version
   gemini-hands help <command>              Show detailed flags and examples (e.g. help stdio, help serve)
 
-Exposed 13 MCP tools:
+Exposed 14 MCP tools:
   Files & search: read_file, write_file, edit_file, list_dir, grep_search, find_by_name
   Shell & tasks:  run_command, manage_task (list/status/send_input/kill)
   Code Mode:      execute, poll_execution, cancel_execution (batch await tools.* in Python subset)
-  Metadata:       list_skills, server_info
+  Metadata:       workspace_context, list_skills, server_info
 
 Environment variables:
   GEMINI_HANDS_HOME            Override config directory (default ~/.gemini-hands)

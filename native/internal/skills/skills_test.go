@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/luckfu/gemini-hands/native/internal/runtime"
 )
@@ -353,6 +354,232 @@ func TestJSONRespectsByteBudget(t *testing.T) {
 	if omitted != MaxSkills-len(gotSkills) {
 		t.Fatalf("omitted=%d, want %d", omitted, MaxSkills-len(gotSkills))
 	}
+}
+
+func TestWorkspaceContextEmptyLiveReloadAndSafety(t *testing.T) {
+	parent := canonicalTempDir(t)
+	emptyRoot := filepath.Join(parent, "empty")
+	if err := os.MkdirAll(emptyRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	emptyRaw, err := LoadContext(emptyRoot).JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyRaw != `{"workspace":`+mustStringJSON(t, emptyRoot)+`,"conventions":[],"skills":[],"omitted":0}` {
+		t.Fatalf("empty context: %s", emptyRaw)
+	}
+
+	root := filepath.Join(parent, "ws")
+	agents := filepath.Join(root, "AGENTS.md")
+	claude := filepath.Join(root, "CLAUDE.md")
+	writeFile(t, agents, "rules v1\n")
+	writeFile(t, claude, "claude v1\n")
+	skillPath := writeSkill(t, root, "demo", "---\nname: demo\ndescription: Skill v1\n---\nSKILL_SECRET\n")
+
+	ctx1 := LoadContext(root)
+	raw1, err := ctx1.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw1, "SKILL_SECRET") {
+		t.Fatalf("skill body leaked into workspace context: %s", raw1)
+	}
+	var payload1 map[string]any
+	if err := json.Unmarshal([]byte(raw1), &payload1); err != nil {
+		t.Fatal(err)
+	}
+	convs1 := conventionsOf(t, payload1)
+	if len(convs1) != 2 || convs1[0]["name"] != "AGENTS.md" || convs1[0]["content"] != "rules v1\n" || convs1[0]["truncated"] != false {
+		t.Fatalf("unexpected conventions1: %#v", convs1)
+	}
+	if convs1[1]["name"] != "CLAUDE.md" || convs1[1]["content"] != "claude v1\n" {
+		t.Fatalf("unexpected claude1: %#v", convs1)
+	}
+	if skillsOf(t, payload1)[0]["description"] != "Skill v1" {
+		t.Fatalf("unexpected skills1: %#v", payload1)
+	}
+
+	// Edit AGENTS.md and SKILL.md and confirm LoadContext sees both updates immediately.
+	writeFile(t, agents, "rules v2\n")
+	bumpMtime(t, agents)
+	writeFile(t, skillPath, "---\nname: demo\ndescription: Skill v2\n---\nSKILL_SECRET_2\n")
+	bumpMtime(t, skillPath)
+
+	raw2, err := LoadContext(root).JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw2, "SKILL_SECRET_2") {
+		t.Fatalf("skill body leaked after edit: %s", raw2)
+	}
+	var payload2 map[string]any
+	if err := json.Unmarshal([]byte(raw2), &payload2); err != nil {
+		t.Fatal(err)
+	}
+	if conventionsOf(t, payload2)[0]["content"] != "rules v2\n" || skillsOf(t, payload2)[0]["description"] != "Skill v2" {
+		t.Fatalf("expected live update, got %s", raw2)
+	}
+
+	// Symlink escape and sensitive path conventions must be skipped cleanly.
+	outside := filepath.Join(parent, "outside.md")
+	writeFile(t, outside, "OUTSIDE_SECRET\n")
+	_ = os.Remove(agents)
+	if err := os.Symlink(outside, agents); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(claude)
+	if err := os.Symlink(filepath.Join(root, "missing.md"), claude); err != nil {
+		t.Fatal(err)
+	}
+	escapedRaw, err := LoadContext(root).JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(escapedRaw, "OUTSIDE_SECRET") {
+		t.Fatalf("outside convention leaked: %s", escapedRaw)
+	}
+	var escapedPayload map[string]any
+	if err := json.Unmarshal([]byte(escapedRaw), &escapedPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(conventionsOf(t, escapedPayload)) != 0 {
+		t.Fatalf("expected escaped/dangling conventions skipped: %s", escapedRaw)
+	}
+
+	_ = os.Remove(agents)
+	writeFile(t, agents, "SENSITIVE_SECRET\n")
+	t.Setenv("GEMINI_HANDS_HOME", agents)
+	sensRaw, err := LoadContext(root).JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(sensRaw, "SENSITIVE_SECRET") {
+		t.Fatalf("sensitive convention leaked: %s", sensRaw)
+	}
+}
+
+func TestWorkspaceContextTruncationBinaryAndJSONBudget(t *testing.T) {
+	root := canonicalTempDir(t)
+	agents := filepath.Join(root, "AGENTS.md")
+	for _, unit := range []string{"a", "中", "🚀"} {
+		body := "p" + strings.Repeat(unit, MaxConventionContentBytes/len(unit)+10)
+		writeFile(t, agents, body)
+		bumpMtime(t, agents)
+		raw, err := LoadContext(root).JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			t.Fatal(err)
+		}
+		conv := conventionsOf(t, payload)[0]
+		content := conv["content"].(string)
+		if conv["truncated"] != true || len(content) > MaxConventionContentBytes || !utf8.ValidString(content) || strings.Contains(content, "\ufffd") {
+			t.Fatalf("bad truncation for %q: truncated=%v len=%d valid=%v", unit, conv["truncated"], len(content), utf8.ValidString(content))
+		}
+	}
+
+	if err := os.WriteFile(agents, []byte("ELF\x00binary"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bumpMtime(t, agents)
+	binRaw, err := LoadContext(root).JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var binPayload map[string]any
+	if err := json.Unmarshal([]byte(binRaw), &binPayload); err != nil {
+		t.Fatal(err)
+	}
+	binConv := conventionsOf(t, binPayload)[0]
+	if binConv["content"] != binaryConventionNote || binConv["truncated"] != true {
+		t.Fatalf("unexpected binary convention: %#v", binConv)
+	}
+
+	// 56 KiB JSON budget trims skills into omitted, and tight budget trims convention content on UTF-8 boundary.
+	skills := make([]Skill, 40)
+	for i := range skills {
+		skills[i] = Skill{
+			Name:        "s" + pad(i),
+			Description: strings.Repeat("d", 120),
+			Path:        "/work/" + strings.Repeat("p", 2000) + "/" + itoa(i),
+		}
+	}
+	wide := WorkspaceContext{
+		Workspace: "/work",
+		Conventions: []ConventionContext{
+			{Name: "AGENTS.md", Path: "/work/AGENTS.md", Content: strings.Repeat("中", 4000), Truncated: false},
+			{Name: "CLAUDE.md", Path: "/work/CLAUDE.md", Content: strings.Repeat("🚀", 2000), Truncated: false},
+		},
+		Skills: skills,
+	}
+	wideRaw, err := wide.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wideRaw) > maxContextJSONBytes {
+		t.Fatalf("exceeded 56 KiB budget: %d", len(wideRaw))
+	}
+	var widePayload map[string]any
+	if err := json.Unmarshal([]byte(wideRaw), &widePayload); err != nil {
+		t.Fatal(err)
+	}
+	if widePayload["omitted"].(float64) <= 0 || len(skillsOf(t, widePayload)) >= 40 || conventionsOf(t, widePayload)[0]["truncated"] != false {
+		t.Fatalf("unexpected wide trim: omitted=%v skills=%d", widePayload["omitted"], len(skillsOf(t, widePayload)))
+	}
+
+	tightRaw, err := wide.jsonWithin(400)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tightRaw) > 400 {
+		t.Fatalf("tight exceeded 400 bytes: %d", len(tightRaw))
+	}
+	var tightPayload map[string]any
+	if err := json.Unmarshal([]byte(tightRaw), &tightPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(skillsOf(t, tightPayload)) != 0 || tightPayload["omitted"].(float64) != 40 {
+		t.Fatalf("unexpected tight skills: %#v", tightPayload)
+	}
+	for _, conv := range conventionsOf(t, tightPayload) {
+		c := conv["content"].(string)
+		if conv["truncated"] != true || !utf8.ValidString(c) || strings.Contains(c, "\ufffd") {
+			t.Fatalf("unexpected tight convention: %#v", conv)
+		}
+	}
+}
+
+func conventionsOf(t *testing.T, payload map[string]any) []map[string]any {
+	t.Helper()
+	raw, ok := payload["conventions"].([]any)
+	if !ok {
+		t.Fatalf("conventions %#v", payload["conventions"])
+	}
+	out := make([]map[string]any, len(raw))
+	for i, item := range raw {
+		out[i] = item.(map[string]any)
+	}
+	return out
+}
+
+func bumpMtime(t *testing.T, path string) {
+	t.Helper()
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(path, future, future); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustStringJSON(t *testing.T, s string) string {
+	t.Helper()
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }
 
 func guideSized() string {

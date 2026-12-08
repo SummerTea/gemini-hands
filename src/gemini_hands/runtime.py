@@ -226,6 +226,13 @@ class Runtime:
                 self._capability = scan(root, self.ensure_allowed_path)
             return self._capability
 
+    def workspace_context(self):
+        """Return live workspace root, inlined AGENTS.md/CLAUDE.md conventions, and skills index."""
+        from gemini_hands.skills import load_workspace_context
+
+        index = self.capability_index()
+        return load_workspace_context(self.workspace_root(), self.ensure_allowed_path, index)
+
     def is_path_allowed(self, path: Path) -> bool:
         try:
             self.ensure_allowed_path(path)

@@ -182,7 +182,7 @@ func TestMCPReadAndWrite(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"read_file", "list_dir", "grep_search", "find_by_name", "list_skills", "server_info", "poll_execution"} {
+	for _, name := range []string{"read_file", "list_dir", "grep_search", "find_by_name", "workspace_context", "list_skills", "server_info", "poll_execution"} {
 		if !byName[name].Annotations.ReadOnlyHint {
 			t.Fatalf("%s should have ReadOnlyHint=true", name)
 		}
@@ -193,10 +193,16 @@ func TestMCPReadAndWrite(t *testing.T) {
 			t.Fatalf("%s should have ReadOnlyHint=false and DestructiveHint=true, got %+v", name, ann)
 		}
 	}
-	for _, name := range []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_by_name", "run_command", "manage_task", "list_skills", "server_info"} {
+	for _, name := range []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_by_name", "run_command", "manage_task", "workspace_context", "list_skills", "server_info"} {
 		if !names[name] {
 			t.Fatalf("missing tool %s", name)
 		}
+	}
+	if !strings.Contains(initRes.ServerInfo.Description, "Call workspace_context first") {
+		t.Fatalf("server description missing workspace_context guidance: %q", initRes.ServerInfo.Description)
+	}
+	if desc := byName["workspace_context"].Description; !strings.Contains(desc, "Call this tool first") {
+		t.Fatalf("workspace_context description missing first-call guidance: %q", desc)
 	}
 	if !names["execute"] || !names["poll_execution"] || !names["cancel_execution"] {
 		t.Fatal("code mode tools should be registered")
@@ -543,7 +549,7 @@ func TestYoloModeAnnotationsAndServerInfo(t *testing.T) {
 		t.Fatalf("expected default stdio server_info yolo=false, got %#v", defInfo)
 	}
 
-	// Opt-in YOLO marks all 13 tools non-confirming and skips remote /web approval.
+	// Opt-in YOLO marks all 14 tools non-confirming and skips remote /web approval.
 	rt := runtime.New(3000, root)
 	rt.SetSandbox(false)
 	rt.SetYolo(true)
@@ -582,8 +588,8 @@ func TestYoloModeAnnotationsAndServerInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Tools) != 13 {
-		t.Fatalf("expected 13 tools, got %d", len(listed.Tools))
+	if len(listed.Tools) != 14 {
+		t.Fatalf("expected 14 tools, got %d", len(listed.Tools))
 	}
 	for _, tool := range listed.Tools {
 		ann := tool.Annotations
@@ -764,4 +770,79 @@ func textOf(result *mcp.CallToolResult) string {
 		}
 	}
 	return b.String()
+}
+
+func TestHTTPDynamicInstructionsAndWorkspaceContext(t *testing.T) {
+	root := runtime.Canonical(t.TempDir())
+	agentsPath := filepath.Join(root, "AGENTS.md")
+	skillPath := filepath.Join(root, ".agents", "skills", "live", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agentsPath, []byte("agents v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("---\nname: live\ndescription: Initial live desc\n---\nSKILL_BODY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(2000, root)
+	ts := httptest.NewServer(Handler(rt, "127.0.0.1", 7676))
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	sess1 := connectMCP(t, ctx, ts.URL+"/mcp", "")
+	init1 := sess1.InitializeResult()
+	if init1 == nil || !strings.Contains(init1.Instructions, "Initial live desc") || !strings.Contains(init1.Instructions, "workspace_context") {
+		t.Fatalf("unexpected initial instructions: %+v", init1)
+	}
+	res1, err := sess1.CallTool(ctx, &mcp.CallToolParams{Name: "workspace_context"})
+	if err != nil || res1 == nil || res1.IsError {
+		t.Fatalf("workspace_context 1 failed: %+v %v", res1, err)
+	}
+	var payload1 map[string]any
+	if err := json.Unmarshal([]byte(textOf(res1)), &payload1); err != nil {
+		t.Fatal(textOf(res1), err)
+	}
+	convs1 := payload1["conventions"].([]any)
+	if len(convs1) != 1 || convs1[0].(map[string]any)["content"] != "agents v1\n" {
+		t.Fatalf("unexpected conventions1: %#v", payload1)
+	}
+
+	// Edit AGENTS.md and SKILL.md without restarting the HTTP server.
+	if err := os.WriteFile(agentsPath, []byte("agents v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("---\nname: live\ndescription: Updated live desc\n---\nSKILL_BODY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(agentsPath, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(skillPath, future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	// Existing session immediately gets updated AGENTS.md and skill via workspace_context.
+	res2, err := sess1.CallTool(ctx, &mcp.CallToolParams{Name: "workspace_context"})
+	if err != nil || res2 == nil || res2.IsError {
+		t.Fatalf("workspace_context 2 failed: %+v %v", res2, err)
+	}
+	var payload2 map[string]any
+	if err := json.Unmarshal([]byte(textOf(res2)), &payload2); err != nil {
+		t.Fatal(textOf(res2), err)
+	}
+	convs2 := payload2["conventions"].([]any)
+	skills2 := payload2["skills"].([]any)
+	if convs2[0].(map[string]any)["content"] != "agents v2\n" || skills2[0].(map[string]any)["description"] != "Updated live desc" {
+		t.Fatalf("expected live workspace_context update: %#v", payload2)
+	}
+
+	// New session connecting to the same server sees updated initialize instructions.
+	sess2 := connectMCP(t, ctx, ts.URL+"/mcp", "")
+	init2 := sess2.InitializeResult()
+	if init2 == nil || !strings.Contains(init2.Instructions, "Updated live desc") || strings.Contains(init2.Instructions, "Initial live desc") {
+		t.Fatalf("expected refreshed initialize instructions, got: %+v", init2)
+	}
 }
