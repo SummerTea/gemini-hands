@@ -210,7 +210,7 @@ Gemini Hands 始终只监听本机（`public` 听 `0.0.0.0`）。远程接法把
      gemini-hands serve
      ```
 
-- **受限网络与通用 MCP 客户端**：`init`、`config set`、`serve` 均支持 `--protocol auto|http2|quic`（`GEMINI_HANDS_TUNNEL_PROTOCOL`）、`--proxy <url>`（`GEMINI_HANDS_TUNNEL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`）与 `--bearer-token <token|auto>`（在保留 OAuth 2.1 的同时支持静态 Bearer Token）。执行 `gemini-hands config set cf-token=` 即可清除 Token 退回临时隧道。
+- **受限网络与通用 MCP 客户端**：`serve` 支持 `--protocol auto|http2|quic`（`GEMINI_HANDS_TUNNEL_PROTOCOL`）、`--proxy <url>`（`GEMINI_HANDS_TUNNEL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`）、`--cf-token`（`CLOUDFLARE_TUNNEL_TOKEN`）与 `--bearer-token <token|auto>`（`GEMINI_HANDS_BEARER_TOKEN`，在保留 OAuth 2.1 的同时支持静态 Bearer Token）；`init` 与 `config set` 对应参数为 `cf-protocol`、`cf-proxy`、`cf-token`、`bearer-token`。执行 `gemini-hands config set cf-token=` 即可清除 Token 退回临时隧道。
 - **外部手动隧道**：若你在外部自行运行了 `cloudflared`，不设 `--cf-token` 并把 `https://space.你的域名` 写入 `publicBaseUrl` 后，`serve` 不会再重复拉起 `cloudflared`。
 
 Named Tunnel 把 HTTPS 转到 `http://127.0.0.1:7676` 时，`Host` 仍是公网主机名。服务听在回环地址上，MCP SDK 对这种连接上的非回环 Host 返回 HTTP 403。把公网根地址写入配置（本步）后，只放行这个主机名和 443 端口，其它非回环 Host 仍然拒绝。
@@ -450,6 +450,8 @@ curl -sS "$(gemini-hands url | sed 's|/mcp$||')/healthz"
 | `GEMINI_HANDS_CLOUDFLARED` | 显式指定 `cloudflared` 二进制路径 |
 | `GEMINI_HANDS_TUNNEL_PROTOCOL` | Cloudflare 隧道协议（`auto` / `http2` / `quic`） |
 | `GEMINI_HANDS_TUNNEL_PROXY` | Cloudflare 隧道使用的代理 URL |
+| `GEMINI_HANDS_BEARER_TOKEN` | 除 OAuth 外在 `/mcp` 上接受的静态 Bearer Token |
+| `CLOUDFLARE_TUNNEL_TOKEN` | `serve` 时覆盖 Cloudflare 命名隧道 Token |
 
 ## 开发
 

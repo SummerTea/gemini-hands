@@ -210,7 +210,7 @@ For clients on this computer. No OAuth. Use it for the Gemini app, debugging, or
      gemini-hands serve
      ```
 
-- **Restricted networks & standard MCP clients**: `init`, `config set`, and `serve` also support `--protocol auto|http2|quic` (`GEMINI_HANDS_TUNNEL_PROTOCOL`), `--proxy <url>` (`GEMINI_HANDS_TUNNEL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`), and `--bearer-token <token|auto>` (constant-time Bearer auth accepted alongside OAuth 2.1). Clear a saved token anytime with `gemini-hands config set cf-token=` to return to `trycloudflare`.
+- **Restricted networks & standard MCP clients**: `serve` supports `--protocol auto|http2|quic` (`GEMINI_HANDS_TUNNEL_PROTOCOL`), `--proxy <url>` (`GEMINI_HANDS_TUNNEL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`), `--cf-token` (`CLOUDFLARE_TUNNEL_TOKEN`), and `--bearer-token <token|auto>` (`GEMINI_HANDS_BEARER_TOKEN`, constant-time Bearer auth accepted alongside OAuth 2.1). `init` and `config set` use `cf-protocol`, `cf-proxy`, `cf-token`, and `bearer-token`. Clear a saved token anytime with `gemini-hands config set cf-token=` to return to `trycloudflare`.
 - **External daemon**: If you run `cloudflared` separately outside Gemini Hands, leave `--cf-token` unset and set `publicBaseUrl` to `https://space.your.domain` so `serve` does not start another `cloudflared`.
 
 A Named Tunnel that forwards HTTPS to `http://127.0.0.1:7676` still sends the public hostname in `Host`. Because the server listens on loopback, the MCP SDK answers a non-loopback `Host` with HTTP 403 unless allowlisted. Putting the public origin in config allowlists that hostname and port 443 only; every other non-loopback `Host` is still rejected.
@@ -450,6 +450,8 @@ curl -sS "$(gemini-hands url | sed 's|/mcp$||')/healthz"
 | `GEMINI_HANDS_CLOUDFLARED` | Explicit path to the `cloudflared` binary |
 | `GEMINI_HANDS_TUNNEL_PROTOCOL` | Cloudflare tunnel protocol (`auto`, `http2`, `quic`) |
 | `GEMINI_HANDS_TUNNEL_PROXY` | Proxy URL for Cloudflare tunnel traffic |
+| `GEMINI_HANDS_BEARER_TOKEN` | Static Bearer token accepted on `/mcp` alongside OAuth |
+| `CLOUDFLARE_TUNNEL_TOKEN` | Cloudflare Named Tunnel token override for `serve` |
 
 ## Development
 
