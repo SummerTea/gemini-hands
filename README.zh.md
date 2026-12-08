@@ -10,11 +10,7 @@
 
 <p align="center">
   给<strong>网页版 Gemini</strong> 和本机 Gemini 应用用的本地 MCP。<br>
-  服务跑在你电脑上，让 Gemini 能读文件、搜代码、跑命令。
-</p>
-
-<p align="center">
-  <img src="docs/gemini-hands-demo.gif" alt="Gemini Hands：启动本地服务，在 Gemini 中关联 MCP，并用网页操作本地文件" width="800" />
+  以单文件 Go 二进制跑在你电脑上，让 Gemini 能读文件、搜代码、跑命令。
 </p>
 
 <p align="center"><img src="docs/architecture.svg" alt="网页版 Gemini 经 HTTPS 连到这台电脑。Gemini Hands 在本机监听，并操作文件和命令。"></p>
@@ -29,7 +25,6 @@
 
 - [要求](#要求)
 - [安装](#安装)
-- [Go 二进制](#go-二进制)
 - [五分钟上手](#五分钟上手)
 - [接到网页版 Gemini](#接到网页版-gemini)
 - [四种接法](#四种接法)
@@ -49,51 +44,32 @@
 ## 要求
 
 - Windows、macOS（Apple Silicon 或 Intel）或 Linux
-- [GitHub Releases](https://github.com/luckfu/gemini-hands/releases) 上的发布文件。只有从源码跑 Python 应用时才需要 Python 3.12+ 和 [uv](https://docs.astral.sh/uv/)
+- [GitHub Releases](https://github.com/luckfu/gemini-hands/releases) 上的单文件发布二进制（从源码构建需要 Go 1.25+）
 - 网页版 Gemini：HTTPS 主机名（Tailscale Funnel 或 Cloudflare 即可）
 - Tailscale 接法：已登录的 Tailscale，后台打开 Funnel 和 HTTPS 证书
-- Cloudflare 接法：`PATH` 里有 `cloudflared`（不需要 Cloudflare 账号）
+- Cloudflare 接法：`cloudflared`（若 `PATH` 中未安装，首次 `serve` 时会自动下载并校验 SHA256；临时隧道不需要 Cloudflare 账号）
 
 ## 安装
 
-[GitHub Releases](https://github.com/luckfu/gemini-hands/releases) 在同一次发布里提供两种单文件构建。从 [releases/latest](https://github.com/luckfu/gemini-hands/releases/latest) 下载。两种文件都不用装 Python 和 uv。Go 文件从 v0.1.2 起就在 GitHub Release 上。Python 的发布工作流把 `gemini-hands-*` 挂到同一个标签。两边文件名不重叠。
+[GitHub Releases](https://github.com/luckfu/gemini-hands/releases) 在 [releases/latest](https://github.com/luckfu/gemini-hands/releases/latest) 提供零运行依赖的单文件 Go 二进制。
 
-| 机器 | Python（`gemini-hands-*`） | Go（`gemini-hands-go-*`） |
-|---|---|---|
-| Linux x86_64 | `gemini-hands-linux-x86_64` | `gemini-hands-go-linux-x86_64` |
-| Linux aarch64 | `gemini-hands-linux-aarch64` | `gemini-hands-go-linux-aarch64` |
-| macOS Apple Silicon | `gemini-hands-macos-arm64` | `gemini-hands-go-macos-arm64` |
-| macOS Intel | — | `gemini-hands-go-macos-amd64` |
-| Windows x86_64 | — | `gemini-hands-go-windows-x86_64.exe` |
+| 机器 | 发布文件 |
+|---|---|
+| Linux x86_64 | `gemini-hands-linux-x86_64` |
+| Linux aarch64 | `gemini-hands-linux-aarch64` |
+| macOS Apple Silicon | `gemini-hands-macos-arm64` |
+| macOS Intel | `gemini-hands-macos-amd64` |
+| Windows x86_64 | `gemini-hands-windows-x86_64.exe` |
 
-`gemini-hands-*` 是 Python 构建（PyInstaller）。`gemini-hands-go-*` 是 Go 构建。macOS Intel 和 Windows 用 Go 文件。Linux 和 macOS Apple Silicon 两种都可以。两者覆盖同一套能力：`stdio` 和 `serve`（本机、Tailscale Funnel、Cloudflare、已有公网 HTTPS）、OAuth 和批准页、审计页、图标、命令行（`init`、`setup`、`doctor`、`status`、`password`、`url`、`stop`、`config`），以及文件、搜索、命令工具和 Code Mode。
-
-下载 Python 文件（Linux 和 Apple Silicon）：
+Linux、Apple Silicon 与 Intel Mac：
 
 ```bash
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) asset=gemini-hands-linux-x86_64 ;;
   Linux-aarch64) asset=gemini-hands-linux-aarch64 ;;
   Darwin-arm64) asset=gemini-hands-macos-arm64 ;;
-  *) echo "没有适合 $(uname -s) $(uname -m) 的 Python 文件。请按表下载 Go 文件（gemini-hands-go-*）。" >&2; exit 1 ;;
-esac
-curl -fL -o gemini-hands "https://github.com/luckfu/gemini-hands/releases/latest/download/${asset}"
-chmod +x gemini-hands
-sudo mv gemini-hands /usr/local/bin/gemini-hands
-gemini-hands serve
-```
-
-命令会按本机选 Python 文件。这台 aarch64 下载的是 `gemini-hands-linux-aarch64`。Linux 上的 Python 二进制要求 glibc 2.34 或更新（RHEL 9、Ubuntu 22.04 以及更新的系统）。macOS 二进制没有签名；若被 Gatekeeper 拦住，执行 `xattr -d com.apple.quarantine "$(command -v gemini-hands)"`。
-
-下载 Go 文件（Linux、Apple Silicon、Intel Mac）：
-
-```bash
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) asset=gemini-hands-go-linux-x86_64 ;;
-  Linux-aarch64) asset=gemini-hands-go-linux-aarch64 ;;
-  Darwin-arm64) asset=gemini-hands-go-macos-arm64 ;;
-  Darwin-x86_64) asset=gemini-hands-go-macos-amd64 ;;
-  *) echo "没有适合 $(uname -s) $(uname -m) 的 Go 文件。" >&2; exit 1 ;;
+  Darwin-x86_64) asset=gemini-hands-macos-amd64 ;;
+  *) echo "没有适合 $(uname -s) $(uname -m) 的发布文件。" >&2; exit 1 ;;
 esac
 curl -fL -o gemini-hands "https://github.com/luckfu/gemini-hands/releases/latest/download/${asset}"
 chmod +x gemini-hands
@@ -104,64 +80,52 @@ gemini-hands serve
 Windows x86_64：
 
 ```powershell
-curl.exe -fL -o gemini-hands.exe "https://github.com/luckfu/gemini-hands/releases/latest/download/gemini-hands-go-windows-x86_64.exe"
+curl.exe -fL -o gemini-hands.exe "https://github.com/luckfu/gemini-hands/releases/latest/download/gemini-hands-windows-x86_64.exe"
 .\gemini-hands.exe serve
 ```
 
-Linux 上的 Go 二进制静态链接（`CGO_ENABLED=0`），不依赖系统 glibc。macOS 的 Go 二进制没有签名，用同样的方式去掉隔离属性。Windows 上 `run_command` 使用 `cmd.exe /C`。
+Linux 二进制静态链接（`CGO_ENABLED=0`），不依赖系统 glibc。macOS 二进制没有签名；若被 Gatekeeper 拦住，执行 `xattr -d com.apple.quarantine "$(command -v gemini-hands)"`。Windows 上 `run_command` 使用 `cmd.exe /C`。
 
-仓库里的 Python 应用是行为基线。从源码跑仍然用 uv，它自己的发布工作流仍会发布 `gemini-hands-*`。
+从源码构建：
 
 ```bash
 git clone https://github.com/luckfu/gemini-hands.git
 cd gemini-hands
-uv sync
-uv run gemini-hands serve
+make build
+./bin/gemini-hands serve
 ```
-
-下文命令写成 `uv run gemini-hands`。用任意一种发布文件时，去掉前面的 `uv run`。
-
-## Go 二进制
-
-`native/` 是同一套应用已经发布的 Go 构建。配置界面按 Python Textual 的布局：语言、别人怎么连、监听端口、工作目录、远程模式才出现的 HTTPS 地址、表单上的 MCP 地址，以及保存并启动 / 只保存 / 取消（或返回）。没有参数时，交互终端会进入配置。`serve` 读取 `~/.gemini-hands/config.json`，Tailscale 和 Cloudflare 模式会按配置开隧道。
-
-Code Mode 在这个二进制自己的 worker 里运行，因此发布构建保持 `CGO_ENABLED=0`。这个 worker 不是 CPython。片段可以使用 worker 允许的内置函数、推导式、`for`、`try`、f-string、`def` 和 `await tools.*`。`class`、`with`、`match`、`yield`、海象赋值和装饰器会被拒绝。`re` 用的是 Go 的 RE2，不支持反向引用和环视。
 
 ## 五分钟上手
 
 ```bash
-uv run gemini-hands serve
+gemini-hands serve
 ```
 
-还没有配置时会打开终端界面。选别人怎么连到这台机器，填工作目录，点 **Save and start**（中文界面是「保存并启动」）。
-
-<p align="center"><img src="docs/setup.svg" alt="配置界面：语言、接法、端口、工作目录，以及表单上的 MCP 地址"></p>
+还没有配置时会打开交互式终端界面。选别人怎么连到这台机器，填工作目录，选 **Save and start**（中文界面是「保存并启动」）。
 
 启动日志会打印 MCP 地址和主人密码。也可以随时再看：
 
 ```bash
-uv run gemini-hands url         # 网页版 Gemini 要填的 https://…/mcp
-uv run gemini-hands password    # 主人密码，并复制到剪贴板
+gemini-hands url         # 网页版 Gemini 要填的 https://…/mcp
+gemini-hands password    # 主人密码，并复制到剪贴板
 ```
 
 把地址填进 Gemini 自定义 Connector。Client ID / Secret 留空。授权页粘贴主人密码。
 
-<p align="center"><img src="docs/home.svg" alt="配置完成后的首页：MCP 地址、主人密码、启动服务和修改配置"></p>
-
 日常：
 
 ```bash
-uv run gemini-hands serve      # 启动
-uv run gemini-hands stop       # 停止
-uv run gemini-hands setup      # 改配置
-uv run gemini-hands doctor     # 自检
+gemini-hands serve      # 启动
+gemini-hands stop       # 停止
+gemini-hands setup      # 改配置
+gemini-hands doctor     # 自检
 ```
 
 语言（默认英文）：
 
 ```bash
-uv run gemini-hands config set language=zh    # 中文
-uv run gemini-hands config set language=en    # English
+gemini-hands config set language=zh    # 中文
+gemini-hands config set language=en    # English
 ```
 
 ## 接到网页版 Gemini
@@ -182,7 +146,7 @@ sequenceDiagram
 
 1. 服务必须在跑。
 2. 打开 [gemini.google.com/customize/connectors](https://gemini.google.com/customize/connectors) → **+ Custom**。
-3. MCP Server URL 填 `uv run gemini-hands url` 的输出，例如：
+3. MCP Server URL 填 `gemini-hands url` 的输出，例如：
 
    ```text
    https://macbook-air.你的tailnet.ts.net/mcp
@@ -190,12 +154,12 @@ sequenceDiagram
    ```
 
 4. **Client ID**、**Client Secret** 留空。动态客户端注册会接受 Gemini 的 6 个 `oauth-redirect*.googleusercontent.com` 回调。
-5. 批准页粘贴主人密码：启动日志里那一行，或 `uv run gemini-hands password`。它在 `~/.gemini-hands/auth.json` 的 `ownerToken`，不是 Google 账号密码。
+5. 批准页粘贴主人密码：启动日志里那一行，或 `gemini-hands password`。它在 `~/.gemini-hands/auth.json` 的 `ownerToken`，不是 Google 账号密码。
 6. 连上之后，普通对话和 Gemini Task 都可以调工具。
 
 Google 按**主机名**绑定 Connector。不要在同一个主机名下再挂第二个测试 Connector，否则会 401。并行测试请换主机名（例如 `*.ts.net` 和 `*.trycloudflare.com`）。
 
-trycloudflare 每次启动主机名都会变，Gemini 里要改成新地址。Tailscale Funnel 一般跟着机器名，可以长期用同一条。
+trycloudflare 每次启动主机名都会变，Gemini 里要改成新地址。Tailscale Funnel 或 Cloudflare Named Tunnel 可以长期使用固定地址。
 
 ## 四种接法
 
@@ -207,7 +171,7 @@ Gemini Hands 始终只监听本机（`public` 听 `0.0.0.0`）。远程接法把
 |---|---|---|---|
 | 只给本机 | `local` | 连不过来 | 无。填 `http://127.0.0.1:7676/mcp` 或用 stdio |
 | Tailscale Funnel | `tailscale` | `https://机器名.ts.net/mcp` | 启动时 `tailscale funnel --bg --yes <端口>` |
-| Cloudflare 隧道 | `cloudflare` | `https://xxxx.trycloudflare.com/mcp` | 启动时 `cloudflared` 开通 trycloudflare |
+| Cloudflare 隧道 | `cloudflare` | `https://xxxx.trycloudflare.com/mcp` 或自定义域名 | 启动时 `cloudflared`（临时或命名隧道） |
 | 已有公网 HTTPS | `public` | 你填的 `https://域名/mcp` | 你的反代把 443 转过来 |
 
 ### local
@@ -223,7 +187,7 @@ Gemini Hands 始终只监听本机（`public` 听 `0.0.0.0`）。远程接法把
 
 ### cloudflare
 
-Go 原生版本已集成 `cloudflared` 管理：启动时会依次查找 `GEMINI_HANDS_CLOUDFLARED`、构建时可选内嵌二进制（`cd native && make build-bundled`）、`~/.gemini-hands/bin/cloudflared`、`PATH`，均未命中时自动下载官方版本并校验 SHA256：
+内置 `cloudflared` 管理：启动时会依次查找 `GEMINI_HANDS_CLOUDFLARED`、构建时可选内嵌二进制（`make build-bundled`）、`~/.gemini-hands/bin/cloudflared`、`PATH`，均未命中时自动下载官方版本并校验 SHA256：
 
 - **临时隧道（`*.trycloudflare.com`，免账号）**：
 
@@ -246,10 +210,10 @@ Go 原生版本已集成 `cloudflared` 管理：启动时会依次查找 `GEMINI
      gemini-hands serve
      ```
 
-- **受限网络与通用 MCP 客户端**：`init`、`config set`、`serve` 均支持 `--protocol auto|http2|quic`（`GEMINI_HANDS_TUNNEL_PROTOCOL`）、`--proxy <url>`（`GEMINI_HANDS_TUNNEL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`）与 `--bearer-token <token|auto>`（在保留 OAuth 2.1 的同时支持静态 Bearer Token）。执行 `gemini-hands config set cf-token=` 即可清除 Token 退回临时隧道。
+- **受限网络与通用 MCP 客户端**：`serve` 支持 `--protocol auto|http2|quic`（`GEMINI_HANDS_TUNNEL_PROTOCOL`）、`--proxy <url>`（`GEMINI_HANDS_TUNNEL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`）、`--cf-token`（`CLOUDFLARE_TUNNEL_TOKEN`）与 `--bearer-token <token|auto>`（`GEMINI_HANDS_BEARER_TOKEN`，在保留 OAuth 2.1 的同时支持静态 Bearer Token）；`init` 与 `config set` 对应参数为 `cf-protocol`、`cf-proxy`、`cf-token`、`bearer-token`。执行 `gemini-hands config set cf-token=` 即可清除 Token 退回临时隧道。
 - **外部手动隧道**：若你在外部自行运行了 `cloudflared`，不设 `--cf-token` 并把 `https://space.你的域名` 写入 `publicBaseUrl` 后，`serve` 不会再重复拉起 `cloudflared`。
 
-Named Tunnel 把 HTTPS 转到 `http://127.0.0.1:7676` 时，`Host` 仍是公网主机名。Go 服务听在回环地址上，MCP SDK 对这种连接上的非回环 Host 返回 HTTP 403。把公网根地址写入配置（本步）后，只放行这个主机名和 443 端口，其它非回环 Host 仍然拒绝。Python 服务本来就会放行配置里的这个主机名。
+Named Tunnel 把 HTTPS 转到 `http://127.0.0.1:7676` 时，`Host` 仍是公网主机名。服务听在回环地址上，MCP SDK 对这种连接上的非回环 Host 返回 HTTP 403。把公网根地址写入配置（本步）后，只放行这个主机名和 443 端口，其它非回环 Host 仍然拒绝。
 
 若要保持 SDK 的原检查不变：在 Cloudflare Zero Trust 里编辑这条已发布的应用路由，打开 Additional application settings → HTTP Settings，把 **HTTP Host Header** 设为 `127.0.0.1:7676`（源站端口）。公网主机名和源站地址不要改。
 
@@ -278,7 +242,7 @@ Named Tunnel 把 HTTPS 转到 `http://127.0.0.1:7676` 时，`Host` 仍是公网�
 | Debian / Ubuntu | Cloudflare apt 源，或 GitHub Releases 的 `.deb` |
 | 其他 Linux | GitHub Releases 里对应架构的二进制，放进 `PATH` |
 
-不要假定每台机器都有 `brew`。终端里能跑 `cloudflared --version`、`tailscale status` 即可。
+不要假定每台机器都有 `brew`。终端里能跑 `cloudflared --version`、`tailscale status` 即可（Cloudflare 模式下若未安装 `cloudflared`，Gemini Hands 也会自动下载）。
 
 ## 命令
 
@@ -305,7 +269,7 @@ gemini-hands init            用参数写一整份配置（需要 --connect）
 
 `config.json` 已经存在时，`gemini-hands serve` 直接启动，不打开设置界面。单独的 `gemini-hands` 或 `gemini-hands serve --setup` 才会打开。
 
-`stdio` 和 `serve` 还可加 `--workspace`、`--hold-ms`、`--audit-log`（或 `--no-audit-log`）、`--no-sandbox` 和 `--yolo`。`serve` 还可加 `--port` 和 `--listen-host`。`gemini-hands stdio --help` 和 `gemini-hands serve --help` 会列出这些参数。`--no-sandbox` 和 `GEMINI_HANDS_NO_SANDBOX=1` 关掉操作系统沙箱，改回 Confirm / 拒绝拦截。`--yolo`（或 `GEMINI_HANDS_YOLO=1`）默认不开启，显式开启后可免除客户端 `destructiveHint` 弹窗、本地 `Confirm` 拦截和远端 `/web` 命令审批，同时保留操作系统沙箱与工作区路径限制。
+`stdio` 和 `serve` 还可加 `--workspace`、`--hold-ms`、`--audit-log`（或 `--no-audit-log`）、`--no-sandbox`、`--sandbox-ro` 和 `--yolo`。`serve` 还可加 `--port` 和 `--listen-host`。`gemini-hands stdio --help` 和 `gemini-hands serve --help` 会列出这些参数。`--no-sandbox` 和 `GEMINI_HANDS_NO_SANDBOX=1` 关掉操作系统沙箱，改回 Confirm / 拒绝拦截。`--yolo`（或 `GEMINI_HANDS_YOLO=1`）默认不开启，显式开启后可免除客户端 `destructiveHint` 弹窗、本地 `Confirm` 拦截和远端 `/web` 命令审批，同时保留操作系统沙箱与工作区路径限制。
 
 ```bash
 gemini-hands setup
@@ -318,7 +282,7 @@ gemini-hands config set workspace=~/项目 connect=local
 gemini-hands config set language=zh
 ```
 
-`config set` 可写：`connect`、`port`、`workspace`、`public-url`、`listen-host`、`hold-ms`、`language`。切换接法会清掉旧公网地址，让 Tailscale / Cloudflare 重新开通。
+`config set` 可写：`connect`、`port`、`workspace`、`public-url`、`listen-host`、`hold-ms`、`language`、`cf-token`、`cf-protocol`、`cf-proxy`、`bearer-token`。切换接法会清掉旧公网地址，让 Tailscale / Cloudflare 重新开通。
 
 正在跑的服务不会自己吃到新配置：
 
@@ -343,8 +307,9 @@ gemini-hands init --connect public --public-url https://space.example.com --port
 | `config.json` | 接法、端口、工作目录、公网地址、语言 |
 | `auth.json` | 主人密码 `ownerToken` |
 | `oauth.json` | 持久化的 OAuth 客户端和令牌（重启不掉线，`0600` 权限） |
+| `cloudflare.json` | 可选的 Cloudflare 命名隧道 Token、协议、代理与 Bearer Token（`0600` 权限） |
 | `http.json` | 正在跑的 HTTP 进程（启动时写，退出时删） |
-| `cloudflared.log` | trycloudflare 日志 |
+| `cloudflared.log` | Cloudflare 隧道日志 |
 | `tailscale.log` | Funnel 日志 |
 | `audit.jsonl` | 工具调用的 JSONL 审计，权限 `0600`。满 5 MiB 轮转到 `audit.jsonl.1`。默认开启 |
 
@@ -373,10 +338,10 @@ gemini-hands init --connect public --public-url https://space.example.com --port
 | `edit_file` | 精确替换 `Target` 为 `Replacement`（默认要求唯一匹配，全部替换需 `ReplaceAll: true`） |
 | `list_dir` | 列目录 |
 | `grep_search` | 搜文件内容，可正则、可忽略大小写 |
-| `find_by_name` | 按 glob 找文件名，例如 `*.py` |
-| `run_command` | 在工作目录跑 zsh（无 zsh 时回退 `/bin/sh`），沙箱开启时包在操作系统沙箱里。Windows 上的 Go 二进制使用 `cmd.exe /C`，没有沙箱。非守护进程会先等；超时返回 task id |
+| `find_by_name` | 按 glob 找文件名，例如 `*.go` |
+| `run_command` | 在工作目录跑 zsh（无 zsh 时回退 `/bin/sh`），沙箱开启时包在操作系统沙箱里。Windows 上使用 `cmd.exe /C`，没有沙箱。非守护进程会先等；超时返回 task id |
 | `manage_task` | `list` / `status` / `send_input` / `kill` 后台命令 |
-| `execute` | Code Mode：一段代码里调用 `await tools.read_file({"Path": "…"})`。Go worker 不是 CPython |
+| `execute` | Code Mode：在内置纯 Go worker 里调用 `await tools.read_file({"Path": "…"})` |
 | `poll_execution` | 等还在跑的 `execute` |
 | `cancel_execution` | 取消 `execute` |
 | `workspace_context` | 返回工作区实时上下文 JSON：工作区根路径、内联的 `AGENTS.md` / `CLAUDE.md` 正文（单文件上限 16 KB，超出带 `truncated`），以及最新 `.agents/skills/*/SKILL.md` 索引（不含技能正文），整包控制在 56 KB 内。会话连接时优先调用，避免依赖客户端缓存 |
@@ -414,16 +379,16 @@ gemini-hands init --connect public --public-url https://space.example.com --port
 
 **输出上限。** 单次工具回复截到 64 KB，并注明收窄查询。`workspace_context` 和 `list_skills` 的 JSON 更早截断，上限 56 KB（其中 `workspace_context` 单份约定正文最多内联 16 KB）。Code Mode 的日志不超过 8 KB，完成时的 `result` 不超过 24 KB，`error` 不超过 4 KB。结果被截会带 `truncated` 和 `truncation_note`；日志被截会带 `logs_truncated`。
 
-**Code Mode。** 一次改很多文件用 `execute`，在独立 worker 里调 `tools.*`。每次 `await tools.*` 返回 `{"text": str, "isError": bool}`。单次最多 64 次工具调用、最多 6 个并发、最长运行 120 秒；禁止 `import`、私有属性访问和 `Confirm: true`。Python 二进制把这个 worker 作为 async Python 运行，因此 `round` 和 `sleep` 接受整数的方式和 CPython 一样。Go worker 不是 CPython。它接受 worker 允许的内置函数、推导式、`for`、`try`、f-string、`def` 和 `await tools.*`。`class`、`with`、`match`、`yield`、海象赋值和装饰器会被拒绝。`re` 是 RE2，不支持反向引用和环视。后台任务在两次调用之间结束时，完成通知单独成一块文本，不拼进工具的 JSON 或文件正文，避免把载荷弄坏。
+**Code Mode。** 一次改很多文件用 `execute`，在内置独立 worker 里调 `tools.*`。每次 `await tools.*` 返回 `{"text": str, "isError": bool}`。单次最多 64 次工具调用、最多 6 个并发、最长运行 120 秒；禁止 `import`、私有属性访问和 `Confirm: true`。worker 是纯 Go 实现的子集解释器（不依赖 CPython，保持发布构建 `CGO_ENABLED=0`），支持允许的内置函数、推导式、`for`、`try`、f-string、`def` 和 `await tools.*`；`class`、`with`、`match`、`yield`、海象赋值和装饰器会被拒绝；`re` 使用 Go 的 RE2 引擎，不支持反向引用和环视。后台任务在两次调用之间结束时，完成通知单独成一块文本，不拼进工具的 JSON 或文件正文，避免把载荷弄坏。
 
-**OAuth。** `local` 和 `stdio` 不要求 OAuth。远程接法启用动态客户端注册，并将客户端和令牌持久化在 `oauth.json`（`0600`）。Go 服务读写同一份文件，包括 Python 服务写过的文件。主人密码只用于授权页。
+**OAuth。** `local` 和 `stdio` 不要求 OAuth。远程接法启用动态客户端注册，并将客户端和令牌持久化在 `oauth.json`（`0600`）。主人密码只用于授权页。
 
 ## 本机 stdio
 
 给本机 Gemini / 编辑器当子进程，不监听端口，也不必先写配置：
 
 ```bash
-uv run gemini-hands stdio
+gemini-hands stdio
 ```
 
 协议走 stdout，人看的日志在 stderr。若已有配置，会沿用 `workspace` 和 `holdMs`。stderr 还会打印工作目录、沙箱模式、审计日志路径，以及一段可直接复制的 `mcpServers` JSON。HTTP 启动时也会打印同样一块，里面是 MCP 地址。`gemini-hands help` 打印长命令说明；`help stdio` 和 `help serve` 打印参数。
@@ -452,12 +417,12 @@ MCP `initialize` 会带上 `title` 和 `icons`。网页版 Gemini 自定义应�
 | Gemini 要填 Client ID / Secret | 动态注册失败。看日志 `POST /register`，确认服务在跑、隧道通、回调主机名被允许 |
 | 授权页不知道填什么 | `gemini-hands password`，或启动日志 `Owner password:` /「主人密码:」 |
 | 授权后 401 | 同一主机名下挂了第二个 Connector，或 trycloudflare 主机名已经变了 |
-| 批准后 POST /token 返回 400 | 令牌请求用了 HTTP Basic，表单里没有 `client_id`。两个服务都接受这种请求。Go 还接受把 id 和 secret 放在表单里，两种机密客户端方法都可以。Python 上，公开客户端和 `client_secret_post` 可以用表单；`client_secret_basic` 仍必须带 Basic 头 |
+| 批准后 POST /token 返回 400 | 检查 OAuth 客户端凭据是否与已注册客户端一致（HTTP Basic 与表单字段均支持） |
 | 命名隧道下 POST /mcp 返回 403 | 源站在回环地址，`Host` 却是公网主机名。把该根地址写入配置，或把隧道的 HTTP Host Header 设为 `127.0.0.1:<端口>` |
 | 已连接但没有工具 | 在网页版 Gemini 的对话里显式选中这个已连接的应用 |
 | `url` 只有 `http://127.0.0.1` | 远程接法还没启动，或还在申请隧道 |
 | Tailscale Funnel 失败 | 已安装并登录？后台 Funnel / HTTPS 证书打开了？在 PATH 里？看 `~/.gemini-hands/tailscale.log` |
-| 未找到 tailscale / cloudflared | 选了对应接法但没装工具。装好后再 `serve`。不会代为安装 |
+| 未找到 `tailscale` | Tailscale 模式需要安装 `tailscale`，装好后再 `serve` |
 | trycloudflare 超时 | 看 `~/.gemini-hands/cloudflared.log`；网络要能连 Cloudflare |
 | 改了配置但行为没变 | `gemini-hands stop && gemini-hands serve` |
 | 端口被占 | 看启动日志换到的端口；或 `stop` 后再启动 |
@@ -465,9 +430,9 @@ MCP `initialize` 会带上 `title` 和 `icons`。网页版 Gemini 自定义应�
 | Linux 上 `sandbox` 为 `none` | 没有 `bwrap`，或探测失败（常见是用户命名空间被限制）。安装 bubblewrap，或继续用 Confirm 拦截。`--no-sandbox` 是故意关掉 |
 
 ```bash
-uv run gemini-hands doctor
+gemini-hands doctor
 curl -sS http://127.0.0.1:7676/healthz
-curl -sS "$(uv run gemini-hands url | sed 's|/mcp$||')/healthz"
+curl -sS "$(gemini-hands url | sed 's|/mcp$||')/healthz"
 ```
 
 ## 环境变量
@@ -482,16 +447,20 @@ curl -sS "$(uv run gemini-hands url | sed 's|/mcp$||')/healthz"
 | `GEMINI_HANDS_SANDBOX_RO` | 额外只读放行给沙箱的宿主机路径（按路径分隔符拼接，等同 `--sandbox-ro`） |
 | `GEMINI_HANDS_AUDIT_LOG` | 审计 JSONL 路径，或 `off` / `none` 关闭。默认 `~/.gemini-hands/audit.jsonl` |
 | `GEMINI_HANDS_NO_LOGIN_PATH` | 设为 `1` 时不为图形界面启动去探测 Unix 登录 shell 的 `PATH` |
+| `GEMINI_HANDS_CLOUDFLARED` | 显式指定 `cloudflared` 二进制路径 |
+| `GEMINI_HANDS_TUNNEL_PROTOCOL` | Cloudflare 隧道协议（`auto` / `http2` / `quic`） |
+| `GEMINI_HANDS_TUNNEL_PROXY` | Cloudflare 隧道使用的代理 URL |
+| `GEMINI_HANDS_BEARER_TOKEN` | 除 OAuth 外在 `/mcp` 上接受的静态 Bearer Token |
+| `CLOUDFLARE_TUNNEL_TOKEN` | `serve` 时覆盖 Cloudflare 命名隧道 Token |
 
 ## 开发
 
 ```bash
-uv sync
-uv run python -m unittest discover -s tests
-cd native && go test ./...
+go test ./...
+make build
 ```
 
-包名 `gemini_hands`，入口 `gemini-hands`。HTTP 用 MCP Python SDK 的 Streamable HTTP；界面用 Textual。Python 包和 Go 模块实现同一套工具行为。Python 的发布工作流仍会发布 `gemini-hands-*`。Go 模块在 `native/`，入口 `native/cmd/gemini-hands`，和 Python 文件挂在同一次 GitHub Release 上。
+Go 模块 `github.com/luckfu/gemini-hands`，入口 `cmd/gemini-hands`。HTTP 使用官方 Go MCP SDK（`github.com/modelcontextprotocol/go-sdk`）的 Streamable HTTP 传输；终端设置界面使用 Bubble Tea 和 Lip Gloss 构建。
 
 ## 许可证
 

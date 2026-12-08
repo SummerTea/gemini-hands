@@ -1,17 +1,11 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
-
-# Virtual environments
-.venv
-
 # Local runtime state when the server is started from this checkout
 .gh-home/
 
-# Native Go build output
-/native/bin/
-/native/internal/tunnel/embedded/cloudflared.gz
+# Go build output
+/bin/
+/dist/
+/internal/tunnel/embedded/cloudflared.gz
+
+# Local agent state & OS metadata
+.slim/deepwork/
+.DS_Store

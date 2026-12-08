@@ -10,11 +10,7 @@
 
 <p align="center">
   Local MCP hands for <strong>Gemini on the web</strong> and the Gemini app on this machine.<br>
-  The server runs on your computer. Gemini reads files, searches code, and runs commands through it.
-</p>
-
-<p align="center">
-  <img src="docs/gemini-hands-demo-en.gif" alt="Gemini Hands: start the local server, connect MCP in Gemini, and operate local files from the web" width="800" />
+  The server runs on your computer as a single Go binary. Gemini reads files, searches code, and runs commands through it.
 </p>
 
 <p align="center"><img src="docs/architecture.svg" alt="Gemini on the web reaches this computer over HTTPS. Gemini Hands listens locally and works with files and commands."></p>
@@ -29,7 +25,6 @@
 
 - [Requirements](#requirements)
 - [Install](#install)
-- [Go binary](#go-binary)
 - [Five-minute start](#five-minute-start)
 - [Connect Gemini on the web](#connect-gemini-on-the-web)
 - [Four connection modes](#four-connection-modes)
@@ -49,51 +44,32 @@
 ## Requirements
 
 - Windows, macOS (Apple Silicon or Intel), or Linux
-- A release binary from [GitHub Releases](https://github.com/luckfu/gemini-hands/releases). Python 3.12+ and [uv](https://docs.astral.sh/uv/) are only for running the Python app from a checkout
+- A release binary from [GitHub Releases](https://github.com/luckfu/gemini-hands/releases) (or Go 1.25+ to build from source)
 - Gemini on the web: an HTTPS hostname (Tailscale Funnel or Cloudflare is enough)
 - Tailscale mode: signed-in Tailscale app, Funnel and HTTPS certificates enabled in the admin console
-- Cloudflare mode: `cloudflared` on `PATH` (no Cloudflare account)
+- Cloudflare mode: `cloudflared` (auto-downloaded with SHA256 verification on first start if not on `PATH`; no Cloudflare account needed for quick tunnels)
 
 ## Install
 
-[GitHub Releases](https://github.com/luckfu/gemini-hands/releases) publishes two single-file builds on the same release. Download them from [releases/latest](https://github.com/luckfu/gemini-hands/releases/latest). Python and uv are not required for either file. The Go files have been on that release since v0.1.2. The Python release workflow attaches `gemini-hands-*` to the same tag. The names do not overlap.
+[GitHub Releases](https://github.com/luckfu/gemini-hands/releases) publishes single-file Go binaries on [releases/latest](https://github.com/luckfu/gemini-hands/releases/latest) with zero runtime dependencies.
 
-| Machine | Python (`gemini-hands-*`) | Go (`gemini-hands-go-*`) |
-|---|---|---|
-| Linux x86_64 | `gemini-hands-linux-x86_64` | `gemini-hands-go-linux-x86_64` |
-| Linux aarch64 | `gemini-hands-linux-aarch64` | `gemini-hands-go-linux-aarch64` |
-| macOS Apple Silicon | `gemini-hands-macos-arm64` | `gemini-hands-go-macos-arm64` |
-| macOS Intel | — | `gemini-hands-go-macos-amd64` |
-| Windows x86_64 | — | `gemini-hands-go-windows-x86_64.exe` |
+| Machine | Release asset |
+|---|---|
+| Linux x86_64 | `gemini-hands-linux-x86_64` |
+| Linux aarch64 | `gemini-hands-linux-aarch64` |
+| macOS Apple Silicon | `gemini-hands-macos-arm64` |
+| macOS Intel | `gemini-hands-macos-amd64` |
+| Windows x86_64 | `gemini-hands-windows-x86_64.exe` |
 
-`gemini-hands-*` is the Python build (PyInstaller). `gemini-hands-go-*` is the Go build. macOS Intel and Windows use the Go file. Linux and macOS Apple Silicon can use either file. Both cover the same surface: `stdio` and `serve` (local, Tailscale Funnel, Cloudflare, and public HTTPS), OAuth and the approval page, the audit page, icons, the CLI (`init`, `setup`, `doctor`, `status`, `password`, `url`, `stop`, `config`), and the file, search, and command tools, plus Code Mode.
-
-Python download (Linux and Apple Silicon):
+Linux, Apple Silicon, and Intel Mac:
 
 ```bash
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) asset=gemini-hands-linux-x86_64 ;;
   Linux-aarch64) asset=gemini-hands-linux-aarch64 ;;
   Darwin-arm64) asset=gemini-hands-macos-arm64 ;;
-  *) echo "No Python binary for $(uname -s) $(uname -m). Download the Go file (gemini-hands-go-*) from the table." >&2; exit 1 ;;
-esac
-curl -fL -o gemini-hands "https://github.com/luckfu/gemini-hands/releases/latest/download/${asset}"
-chmod +x gemini-hands
-sudo mv gemini-hands /usr/local/bin/gemini-hands
-gemini-hands serve
-```
-
-The command picks the Python file for this machine. On this aarch64 host it downloads `gemini-hands-linux-aarch64`. Linux Python binaries run on glibc 2.34 or newer (RHEL 9, Ubuntu 22.04, and later). The macOS binary is unsigned; if Gatekeeper blocks it, run `xattr -d com.apple.quarantine "$(command -v gemini-hands)"`.
-
-Go download (Linux, Apple Silicon, and Intel Mac):
-
-```bash
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) asset=gemini-hands-go-linux-x86_64 ;;
-  Linux-aarch64) asset=gemini-hands-go-linux-aarch64 ;;
-  Darwin-arm64) asset=gemini-hands-go-macos-arm64 ;;
-  Darwin-x86_64) asset=gemini-hands-go-macos-amd64 ;;
-  *) echo "No Go binary for $(uname -s) $(uname -m)." >&2; exit 1 ;;
+  Darwin-x86_64) asset=gemini-hands-macos-amd64 ;;
+  *) echo "No binary for $(uname -s) $(uname -m)." >&2; exit 1 ;;
 esac
 curl -fL -o gemini-hands "https://github.com/luckfu/gemini-hands/releases/latest/download/${asset}"
 chmod +x gemini-hands
@@ -104,64 +80,52 @@ gemini-hands serve
 Windows x86_64:
 
 ```powershell
-curl.exe -fL -o gemini-hands.exe "https://github.com/luckfu/gemini-hands/releases/latest/download/gemini-hands-go-windows-x86_64.exe"
+curl.exe -fL -o gemini-hands.exe "https://github.com/luckfu/gemini-hands/releases/latest/download/gemini-hands-windows-x86_64.exe"
 .\gemini-hands.exe serve
 ```
 
-Linux Go binaries are statically linked (`CGO_ENABLED=0`) and do not need the system glibc. macOS Go binaries are unsigned; clear quarantine the same way. On Windows, `run_command` uses `cmd.exe /C`.
+Linux binaries are statically linked (`CGO_ENABLED=0`) and do not depend on the system glibc. macOS binaries are unsigned; if Gatekeeper blocks it, run `xattr -d com.apple.quarantine "$(command -v gemini-hands)"`. On Windows, `run_command` uses `cmd.exe /C`.
 
-The Python app in this repository is the behavioral baseline. Running it from a checkout still uses uv, and its release workflow still publishes `gemini-hands-*`.
+Build from source:
 
 ```bash
 git clone https://github.com/luckfu/gemini-hands.git
 cd gemini-hands
-uv sync
-uv run gemini-hands serve
+make build
+./bin/gemini-hands serve
 ```
-
-Commands below are written as `uv run gemini-hands`. With either release binary, drop the `uv run` prefix.
-
-## Go binary
-
-`native/` is the released Go build of the same app. The setup screen follows the Python Textual layout: language, how others reach this machine, listen port, workspace, the HTTPS field on remote modes, the MCP URL on the form, and Save and start / Save only / Cancel (or Back). `gemini-hands` with no arguments opens setup when the terminal is interactive. `serve` follows `~/.gemini-hands/config.json`, including Funnel and trycloudflare when those modes are selected.
-
-Code Mode runs in this binary's worker. That keeps the release builds at `CGO_ENABLED=0`. The worker is not CPython. Snippets can use the worker's safe builtins, comprehensions, `for`, `try`, f-strings, `def`, and `await tools.*`. `class`, `with`, `match`, `yield`, walrus assignments, and decorators are rejected. `re` is Go's RE2 engine, so backreferences and look-around are not available.
 
 ## Five-minute start
 
 ```bash
-uv run gemini-hands serve
+gemini-hands serve
 ```
 
-If there is no config yet, the terminal UI opens. Pick how Gemini should reach this machine, set a workspace, **Save and start**.
+If there is no config yet, the interactive terminal UI opens. Pick how Gemini should reach this machine, set a workspace, and choose **Save and start**.
 
-<p align="center"><img src="docs/setup.svg" alt="Setup screen: language, connection mode, port, workspace, and the MCP URL on the form"></p>
-
-Startup prints the MCP URL and the owner password. You can also ask later:
+Startup prints the MCP URL and the owner password. You can also check them later:
 
 ```bash
-uv run gemini-hands url         # https://…/mcp for Gemini on the web
-uv run gemini-hands password    # owner password; copied to the clipboard
+gemini-hands url         # https://…/mcp for Gemini on the web
+gemini-hands password    # owner password; copied to the clipboard
 ```
 
 Paste the URL into a custom Gemini connector. Leave Client ID / Secret empty. On the authorize page, paste the owner password.
 
-<p align="center"><img src="docs/home.svg" alt="Home screen after setup: MCP URLs, owner password, Start server and Edit config"></p>
-
 Day to day:
 
 ```bash
-uv run gemini-hands serve      # start
-uv run gemini-hands stop       # stop
-uv run gemini-hands setup      # edit config
-uv run gemini-hands doctor     # check the tunnel
+gemini-hands serve      # start
+gemini-hands stop       # stop
+gemini-hands setup      # edit config
+gemini-hands doctor     # check the tunnel
 ```
 
 Language (English is the default):
 
 ```bash
-uv run gemini-hands config set language=zh    # 中文
-uv run gemini-hands config set language=en    # English
+gemini-hands config set language=zh    # 中文
+gemini-hands config set language=en    # English
 ```
 
 ## Connect Gemini on the web
@@ -182,7 +146,7 @@ sequenceDiagram
 
 1. The server must be running.
 2. Open [gemini.google.com/customize/connectors](https://gemini.google.com/customize/connectors) → **+ Custom**.
-3. MCP Server URL is the output of `uv run gemini-hands url`, for example:
+3. MCP Server URL is the output of `gemini-hands url`, for example:
 
    ```text
    https://macbook-air.your-tailnet.ts.net/mcp
@@ -190,12 +154,12 @@ sequenceDiagram
    ```
 
 4. Leave **Client ID** and **Client Secret** empty. Dynamic client registration accepts Gemini’s six `oauth-redirect*.googleusercontent.com` callbacks.
-5. On the approve page, paste the owner password from the start log or `uv run gemini-hands password`. It lives in `~/.gemini-hands/auth.json` as `ownerToken`. It is not your Google password.
+5. On the approve page, paste the owner password from the start log or `gemini-hands password`. It lives in `~/.gemini-hands/auth.json` as `ownerToken`. It is not your Google password.
 6. After it connects, ordinary chat and Gemini Task can call tools.
 
 Google binds a connector by **hostname**. Do not hang a second test connector on the same host or you will get 401s. Use another hostname for parallel tests (for example `*.ts.net` vs `*.trycloudflare.com`).
 
-A trycloudflare hostname changes every start; update the connector. A Tailscale Funnel hostname usually follows the machine name and can stay.
+A trycloudflare hostname changes every start; update the connector. A Tailscale Funnel hostname or a Cloudflare Named Tunnel stays stable.
 
 ## Four connection modes
 
@@ -207,7 +171,7 @@ Gemini Hands always listens on this machine (`public` listens on `0.0.0.0`). Rem
 |---|---|---|---|
 | This machine only | `local` | cannot connect | none. Use `http://127.0.0.1:7676/mcp` or stdio |
 | Tailscale Funnel | `tailscale` | `https://machine.ts.net/mcp` | `serve` runs `tailscale funnel --bg --yes <port>` |
-| Cloudflare tunnel | `cloudflare` | `https://xxxx.trycloudflare.com/mcp` | `serve` runs `cloudflared` for trycloudflare |
+| Cloudflare tunnel | `cloudflare` | `https://xxxx.trycloudflare.com/mcp` or your domain | `serve` runs `cloudflared` (quick or named tunnel) |
 | Existing public HTTPS | `public` | your `https://domain/mcp` | your reverse proxy forwards 443 |
 
 ### local
@@ -223,7 +187,7 @@ For clients on this computer. No OAuth. Use it for the Gemini app, debugging, or
 
 ### cloudflare
 
-In the Go native binary, `cloudflared` is resolved from `GEMINI_HANDS_CLOUDFLARED`, an optional bundled binary (`cd native && make build-bundled`), `~/.gemini-hands/bin/cloudflared`, `PATH`, or auto-downloaded (with SHA256 verification) on `serve`:
+`cloudflared` is resolved from `GEMINI_HANDS_CLOUDFLARED`, an optional bundled binary (`make build-bundled`), `~/.gemini-hands/bin/cloudflared`, `PATH`, or auto-downloaded (with SHA256 verification) on `serve`:
 
 - **Quick Tunnel (`*.trycloudflare.com`, zero account)**:
 
@@ -246,10 +210,10 @@ In the Go native binary, `cloudflared` is resolved from `GEMINI_HANDS_CLOUDFLARE
      gemini-hands serve
      ```
 
-- **Restricted networks & standard MCP clients**: `init`, `config set`, and `serve` also support `--protocol auto|http2|quic` (`GEMINI_HANDS_TUNNEL_PROTOCOL`), `--proxy <url>` (`GEMINI_HANDS_TUNNEL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`), and `--bearer-token <token|auto>` (constant-time Bearer auth accepted alongside OAuth 2.1). Clear a saved token anytime with `gemini-hands config set cf-token=` to return to `trycloudflare`.
+- **Restricted networks & standard MCP clients**: `serve` supports `--protocol auto|http2|quic` (`GEMINI_HANDS_TUNNEL_PROTOCOL`), `--proxy <url>` (`GEMINI_HANDS_TUNNEL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`), `--cf-token` (`CLOUDFLARE_TUNNEL_TOKEN`), and `--bearer-token <token|auto>` (`GEMINI_HANDS_BEARER_TOKEN`, constant-time Bearer auth accepted alongside OAuth 2.1). `init` and `config set` use `cf-protocol`, `cf-proxy`, `cf-token`, and `bearer-token`. Clear a saved token anytime with `gemini-hands config set cf-token=` to return to `trycloudflare`.
 - **External daemon**: If you run `cloudflared` separately outside Gemini Hands, leave `--cf-token` unset and set `publicBaseUrl` to `https://space.your.domain` so `serve` does not start another `cloudflared`.
 
-A Named Tunnel that forwards HTTPS to `http://127.0.0.1:7676` still sends the public hostname in `Host`. The Go server listens on loopback, and the MCP SDK answers a non-loopback Host on that connection with HTTP 403. Putting the public origin in config (this step) allowlists that hostname and port 443 only; every other non-loopback Host is still rejected. The Python server already allowlists the same hostname.
+A Named Tunnel that forwards HTTPS to `http://127.0.0.1:7676` still sends the public hostname in `Host`. Because the server listens on loopback, the MCP SDK answers a non-loopback `Host` with HTTP 403 unless allowlisted. Putting the public origin in config allowlists that hostname and port 443 only; every other non-loopback `Host` is still rejected.
 
 To leave the SDK check untouched, in Cloudflare Zero Trust edit the published application route, open Additional application settings → HTTP Settings, and set **HTTP Host Header** to `127.0.0.1:7676` (the origin port). Keep the public hostname and the origin service as they are.
 
@@ -278,7 +242,7 @@ Only Gemini on the web needs a tunnel. `stdio` / `connect=local` do not.
 | Debian / Ubuntu | Cloudflare apt repo, or a `.deb` from GitHub Releases |
 | Other Linux | Matching binary from GitHub Releases, on `PATH` |
 
-Do not assume every machine has `brew`. `cloudflared --version` and `tailscale status` should work in a terminal.
+Do not assume every machine has `brew`. `cloudflared --version` and `tailscale status` should work in a terminal (for Cloudflare mode, Gemini Hands can also auto-download `cloudflared` if it is not installed).
 
 ## Commands
 
@@ -305,7 +269,7 @@ gemini-hands init            Write a full config from flags (needs --connect)
 
 When `config.json` already exists, `gemini-hands serve` starts the server and skips the setup UI. A bare `gemini-hands` or `gemini-hands serve --setup` opens it.
 
-`stdio` and `serve` also take `--workspace`, `--hold-ms`, `--audit-log` (or `--no-audit-log`), `--no-sandbox`, and `--yolo`. `serve` also takes `--port` and `--listen-host`. `gemini-hands stdio --help` and `gemini-hands serve --help` print those flags. `--no-sandbox` and `GEMINI_HANDS_NO_SANDBOX=1` turn the OS sandbox off and put the Confirm / Refuse guard back in charge. `--yolo` (or `GEMINI_HANDS_YOLO=1`) is opt-in and disables client `destructiveHint` prompts as well as local `Confirm` and remote `/web` approval guards while keeping the OS sandbox and workspace path confinement active.
+`stdio` and `serve` also take `--workspace`, `--hold-ms`, `--audit-log` (or `--no-audit-log`), `--no-sandbox`, `--sandbox-ro`, and `--yolo`. `serve` also takes `--port` and `--listen-host`. `gemini-hands stdio --help` and `gemini-hands serve --help` print those flags. `--no-sandbox` and `GEMINI_HANDS_NO_SANDBOX=1` turn the OS sandbox off and put the Confirm / Refuse guard back in charge. `--yolo` (or `GEMINI_HANDS_YOLO=1`) is opt-in and disables client `destructiveHint` prompts as well as local `Confirm` and remote `/web` approval guards while keeping the OS sandbox and workspace path confinement active.
 
 ```bash
 gemini-hands setup
@@ -318,7 +282,7 @@ gemini-hands config set workspace=~/project connect=local
 gemini-hands config set language=zh
 ```
 
-Keys for `config set`: `connect`, `port`, `workspace`, `public-url`, `listen-host`, `hold-ms`, `language`. Switching `connect` clears the old public URL so Tailscale / Cloudflare can request a new one.
+Keys for `config set`: `connect`, `port`, `workspace`, `public-url`, `listen-host`, `hold-ms`, `language`, `cf-token`, `cf-protocol`, `cf-proxy`, `bearer-token`. Switching `connect` clears the old public URL so Tailscale / Cloudflare can request a new one.
 
 A running server does not pick up new config by itself:
 
@@ -343,8 +307,9 @@ Files live in `~/.gemini-hands/` (`GEMINI_HANDS_HOME` overrides). If only `~/.ge
 | `config.json` | Mode, port, workspace, public URL, language |
 | `auth.json` | Owner password `ownerToken` |
 | `oauth.json` | Persisted OAuth clients and tokens (survives restarts, mode `0600`) |
+| `cloudflare.json` | Optional Cloudflare Named Tunnel token, protocol, proxy, and Bearer token (`0600`) |
 | `http.json` | Running HTTP process (written on start, removed on exit) |
-| `cloudflared.log` | trycloudflare log |
+| `cloudflared.log` | Cloudflare tunnel log |
 | `tailscale.log` | Funnel log |
 | `audit.jsonl` | JSONL tool audit, mode `0600`. At 5 MiB it rotates to `audit.jsonl.1`. On by default |
 
@@ -373,10 +338,10 @@ On initialize, the server adds a short index to `instructions` (refreshed dynami
 | `edit_file` | Replace exact `Target` with `Replacement` (requires unique match unless `ReplaceAll: true`) |
 | `list_dir` | List a directory |
 | `grep_search` | Search file contents; regex and case-insensitive flags |
-| `find_by_name` | Glob filenames, e.g. `*.py` |
-| `run_command` | Run zsh (falls back to `/bin/sh`) in the workspace, inside the OS sandbox when it is active. The Windows Go binary uses `cmd.exe /C` and has no sandbox. Non-daemons wait; timeout returns a task id |
+| `find_by_name` | Glob filenames, e.g. `*.go` |
+| `run_command` | Run zsh (falls back to `/bin/sh`) in the workspace, inside the OS sandbox when it is active. On Windows, uses `cmd.exe /C` with no sandbox. Non-daemons wait; timeout returns a task id |
 | `manage_task` | `list` / `status` / `send_input` / `kill` background commands |
-| `execute` | Code Mode snippet calling `await tools.read_file({"Path": "…"})`. The Go worker is not CPython |
+| `execute` | Code Mode snippet calling `await tools.read_file({"Path": "…"})` in an isolated pure-Go worker |
 | `poll_execution` | Wait on a running `execute` |
 | `cancel_execution` | Cancel `execute` |
 | `workspace_context` | Return live workspace root, inlined `AGENTS.md` / `CLAUDE.md` contents (up to 16 KB each, with `truncated`), and the up-to-date `.agents/skills/*/SKILL.md` index (without skill bodies) as JSON within 56 KB. Call first on session connect instead of relying on cached instructions |
@@ -414,16 +379,16 @@ If the server process itself only has the system `PATH` (`/usr/bin`, `/bin`, `/u
 
 **Output caps.** A single tool reply is cut at 64 KB, with a note to narrow the query. `workspace_context` and `list_skills` JSON are cut earlier, at 56 KB (and `workspace_context` inlines each convention file up to 16 KB). Code Mode keeps logs within 8 KB, a completed `result` within 24 KB, and an `error` within 4 KB. A cut result sets `truncated` and `truncation_note`; cut logs set `logs_truncated`.
 
-**Code Mode.** Use `execute` to touch many files from one isolated worker calling `tools.*`. Each `await tools.*` returns `{"text": str, "isError": bool}`. At most 64 tool calls, 6 concurrent, 120s timeout; `import`, private attributes, and `Confirm: true` are blocked. The Python binary runs that worker as async Python, so `round` and `sleep` accept integers the same way CPython does. The Go worker is not CPython. It accepts the worker's safe builtins, comprehensions, `for`, `try`, f-strings, `def`, and `await tools.*`. `class`, `with`, `match`, `yield`, walrus assignments, and decorators are rejected. `re` is RE2, so backreferences and look-around are not available. A background task that finishes between calls is returned as its own text block, separate from the tool's JSON or file text, so the payload stays valid.
+**Code Mode.** Use `execute` to touch many files from one isolated worker calling `tools.*`. Each `await tools.*` returns `{"text": str, "isError": bool}`. At most 64 tool calls, 6 concurrent, 120s timeout; `import`, private attributes, and `Confirm: true` are blocked. The worker is an embedded pure-Go interpreter (keeping release builds at `CGO_ENABLED=0` with no CPython dependency). It accepts the worker's safe builtins, comprehensions, `for`, `try`, f-strings, `def`, and `await tools.*`. `class`, `with`, `match`, `yield`, walrus assignments, and decorators are rejected. `re` is Go's RE2 engine, so backreferences and look-around are not available. A background task that finishes between calls is returned as its own text block, separate from the tool's JSON or file text, so the payload stays valid.
 
-**OAuth.** `local` and `stdio` do not require OAuth. Remote modes enable dynamic client registration for Gemini’s Google redirect hosts and persist clients/tokens in `oauth.json` (`0600`). The Go server reads and writes that same file, including one written by Python. The owner password is only for the approve page.
+**OAuth.** `local` and `stdio` do not require OAuth. Remote modes enable dynamic client registration for Gemini’s Google redirect hosts and persist clients/tokens in `oauth.json` (`0600`). The owner password is only for the approve page.
 
 ## Local stdio
 
 For the Gemini app or an editor as a subprocess. No port, no config required:
 
 ```bash
-uv run gemini-hands stdio
+gemini-hands stdio
 ```
 
 Protocol on stdout, human logs on stderr. If a config exists, `workspace` and `holdMs` are reused. Stderr also prints the workspace, the sandbox mode, the audit log path, and a ready-to-copy `mcpServers` JSON block. HTTP startup prints the same block with the MCP URL. `gemini-hands help` prints the long command list; `help stdio` and `help serve` print flags.
@@ -452,12 +417,12 @@ If the preferred port is taken by something else, the next 30 ports are tried an
 | Gemini asks for Client ID / Secret | Dynamic registration failed. Check `POST /register` in the server log, that the process is up, and that the tunnel hostname is allowed |
 | Authorize page: what to paste? | `gemini-hands password`, or the `Owner password:` line from `serve` |
 | 401 after approve | A second connector on the same hostname, or a trycloudflare host that already rotated |
-| POST /token is 400 after the password | The token request used HTTP Basic and left `client_id` out of the form. Both servers accept that. Go also accepts the id and secret in the form for either method. On Python, form-body works for a public client and `client_secret_post`; `client_secret_basic` still requires the Basic header |
+| POST /token is 400 after the password | Check that the OAuth client credentials match the registered client (both HTTP Basic and form-body client credentials are accepted) |
 | POST /mcp is 403 through a named tunnel | The origin is loopback and `Host` is the public name. Set that origin in config, or set the tunnel HTTP Host Header to `127.0.0.1:<port>` |
 | Connected, but no tools | In Gemini Web, select this connected app in the chat |
 | `url` is only `http://127.0.0.1` | Remote mode has not started, or the tunnel is still coming up |
 | Tailscale Funnel failed | Installed and signed in? Funnel / HTTPS certs on? On `PATH`? See `~/.gemini-hands/tailscale.log` |
-| tailscale / cloudflared not found | That mode needs the binary. Install it, then `serve` again. Nothing is auto-installed |
+| `tailscale` not found | Tailscale mode needs the `tailscale` binary. Install it, then `serve` again |
 | trycloudflare timed out | `~/.gemini-hands/cloudflared.log`; the network must reach Cloudflare |
 | Config changed but behavior did not | `gemini-hands stop && gemini-hands serve` |
 | Port in use | Use the port printed at start, or `stop` then start |
@@ -465,9 +430,9 @@ If the preferred port is taken by something else, the next 30 ports are tried an
 | `sandbox` is `none` on Linux | `bwrap` is missing or the probe failed (often a user-namespace restriction). Install bubblewrap, or keep the Confirm guard. `--no-sandbox` forces this on purpose |
 
 ```bash
-uv run gemini-hands doctor
+gemini-hands doctor
 curl -sS http://127.0.0.1:7676/healthz
-curl -sS "$(uv run gemini-hands url | sed 's|/mcp$||')/healthz"
+curl -sS "$(gemini-hands url | sed 's|/mcp$||')/healthz"
 ```
 
 ## Environment
@@ -479,19 +444,23 @@ curl -sS "$(uv run gemini-hands url | sed 's|/mcp$||')/healthz"
 | `GEMINI_HANDS_LANG` | `zh` or `en`, overrides `language` in config |
 | `GEMINI_HANDS_NO_SANDBOX` | `1` disables Seatbelt / bubblewrap and uses the Confirm guard |
 | `GEMINI_HANDS_YOLO` | `1` opts into YOLO mode (disables MCP confirmation prompts and command approval guards; keeps OS sandbox and workspace limits) |
-| `GEMINI_HANDS_SANDBOX_RO` | Extra read-only host paths for sandbox (`os.pathsep`-separated, same as `--sandbox-ro`) |
+| `GEMINI_HANDS_SANDBOX_RO` | Extra read-only host paths for sandbox (path-list separated, same as `--sandbox-ro`) |
 | `GEMINI_HANDS_AUDIT_LOG` | Audit JSONL path, or `off` / `none` to disable. Default `~/.gemini-hands/audit.jsonl` |
 | `GEMINI_HANDS_NO_LOGIN_PATH` | `1` skips probing the Unix login shell `PATH` for GUI launches |
+| `GEMINI_HANDS_CLOUDFLARED` | Explicit path to the `cloudflared` binary |
+| `GEMINI_HANDS_TUNNEL_PROTOCOL` | Cloudflare tunnel protocol (`auto`, `http2`, `quic`) |
+| `GEMINI_HANDS_TUNNEL_PROXY` | Proxy URL for Cloudflare tunnel traffic |
+| `GEMINI_HANDS_BEARER_TOKEN` | Static Bearer token accepted on `/mcp` alongside OAuth |
+| `CLOUDFLARE_TUNNEL_TOKEN` | Cloudflare Named Tunnel token override for `serve` |
 
 ## Development
 
 ```bash
-uv sync
-uv run python -m unittest discover -s tests
-cd native && go test ./...
+go test ./...
+make build
 ```
 
-Package `gemini_hands`, entry `gemini-hands`. HTTP uses the MCP Python SDK Streamable HTTP transport. The setup UI is Textual. The Python package and the Go module implement the same tool behavior. The Python release workflow still publishes `gemini-hands-*`. The Go module is `native/`, entry `native/cmd/gemini-hands`, and is published on the same GitHub Release.
+Module `github.com/luckfu/gemini-hands`, entry `cmd/gemini-hands`. HTTP uses the official Go MCP SDK (`github.com/modelcontextprotocol/go-sdk`) Streamable HTTP transport, and the setup TUI is built with Bubble Tea and Lip Gloss.
 
 ## License
 
