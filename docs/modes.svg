@@ -18,9 +18,9 @@
     <g transform="translate(492,36)">
       <rect width="210" height="148" rx="16" fill="#17364d" stroke="#F6C945" stroke-width="2"/>
       <text x="105" y="48" fill="#F6C945" font-size="15" font-weight="700">cloudflare</text>
-      <text x="105" y="80" fill="#F4F1DE" font-size="13">trycloudflare</text>
-      <text x="105" y="106" fill="#c9d6df" font-size="12">no account needed</text>
-      <text x="105" y="128" fill="#c9d6df" font-size="12">hostname changes</text>
+      <text x="105" y="80" fill="#F4F1DE" font-size="13">Quick or Named</text>
+      <text x="105" y="106" fill="#c9d6df" font-size="12">trycloudflare.com</text>
+      <text x="105" y="128" fill="#c9d6df" font-size="12">or custom domain</text>
     </g>
     <g transform="translate(726,36)">
       <rect width="210" height="148" rx="16" fill="#17364d"/>
