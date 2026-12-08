@@ -28,12 +28,16 @@ const (
 	// MaxSkills is the most skills kept in the index.
 	MaxSkills = 200
 	// InstructionBudget is the UTF-8 byte cap for the whole initialize text.
-	InstructionBudget  = 8192
-	maxSkillsJSONBytes = 56 * 1024
-	nameLimit          = 64
-	descriptionLimit   = 160
-	frontmatterBytes   = 8192
-	noDescription      = "(no description)"
+	InstructionBudget = 8192
+	// MaxConventionContentBytes is the UTF-8 byte cap per inlined convention file.
+	MaxConventionContentBytes = 16 * 1024
+	maxSkillsJSONBytes        = 56 * 1024
+	maxContextJSONBytes       = maxSkillsJSONBytes
+	nameLimit                 = 64
+	descriptionLimit          = 160
+	frontmatterBytes          = 8192
+	noDescription             = "(no description)"
+	binaryConventionNote      = "Binary file. It was not inlined."
 )
 
 var (
@@ -48,6 +52,14 @@ var (
 type Convention struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
+}
+
+// ConventionContext is one live project convention file with inlined contents.
+type ConventionContext struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Content   string `json:"content"`
+	Truncated bool   `json:"truncated"`
 }
 
 // Skill is one indexed SKILL.md, without its body.
@@ -66,6 +78,14 @@ type Index struct {
 	stamp       string
 }
 
+// WorkspaceContext is the live capability and inlined convention payload for workspace_context.
+type WorkspaceContext struct {
+	Workspace   string              `json:"workspace"`
+	Conventions []ConventionContext `json:"conventions"`
+	Skills      []Skill             `json:"skills"`
+	Omitted     int                 `json:"omitted"`
+}
+
 // JSON encodes the index without HTML escaping and without the cache stamp,
 // keeping the payload within maxSkillsJSONBytes by moving trailing entries into Omitted.
 func (idx Index) JSON() (string, error) {
@@ -73,21 +93,58 @@ func (idx Index) JSON() (string, error) {
 }
 
 func (idx Index) jsonWithin(limit int) (string, error) {
-	out, err := encodeIndex(idx)
-	if err != nil {
-		return "", err
+	out, _, err := fitSkills(idx.Skills, idx.Omitted, func(skills []Skill, omitted int) (string, error) {
+		trimmed := idx
+		trimmed.Skills = skills
+		trimmed.Omitted = omitted
+		return encodeJSON(trimmed)
+	}, limit)
+	return out, err
+}
+
+// JSON encodes the live workspace context within maxContextJSONBytes.
+func (ctx WorkspaceContext) JSON() (string, error) {
+	return ctx.jsonWithin(maxContextJSONBytes)
+}
+
+func (ctx WorkspaceContext) jsonWithin(limit int) (string, error) {
+	conventions := ctx.Conventions
+	if conventions == nil {
+		conventions = []ConventionContext{}
 	}
-	if len(out) <= limit || len(idx.Skills) == 0 {
-		return out, nil
+	skills := ctx.Skills
+	if skills == nil {
+		skills = []Skill{}
 	}
-	lo, hi := 0, len(idx.Skills)
+	out, fits, err := fitSkills(skills, ctx.Omitted, func(sub []Skill, omitted int) (string, error) {
+		return encodeJSON(WorkspaceContext{
+			Workspace:   ctx.Workspace,
+			Conventions: conventions,
+			Skills:      sub,
+			Omitted:     omitted,
+		})
+	}, limit)
+	if err != nil || fits || len(conventions) == 0 {
+		return out, err
+	}
+
+	droppedOmitted := ctx.Omitted + len(skills)
+	hi := 0
+	for _, item := range conventions {
+		if len(item.Content) > hi {
+			hi = len(item.Content)
+		}
+	}
+	lo := 0
 	best := ""
 	for lo <= hi {
 		mid := lo + (hi-lo)/2
-		trimmed := idx
-		trimmed.Skills = idx.Skills[:mid]
-		trimmed.Omitted = idx.Omitted + (len(idx.Skills) - mid)
-		cand, cErr := encodeIndex(trimmed)
+		cand, cErr := encodeJSON(WorkspaceContext{
+			Workspace:   ctx.Workspace,
+			Conventions: capConventions(conventions, mid),
+			Skills:      []Skill{},
+			Omitted:     droppedOmitted,
+		})
 		if cErr != nil {
 			return "", cErr
 		}
@@ -101,17 +158,72 @@ func (idx Index) jsonWithin(limit int) (string, error) {
 	if best != "" {
 		return best, nil
 	}
-	trimmed := idx
-	trimmed.Skills = []Skill{}
-	trimmed.Omitted = idx.Omitted + len(idx.Skills)
-	return encodeIndex(trimmed)
+	return encodeJSON(WorkspaceContext{
+		Workspace:   ctx.Workspace,
+		Conventions: capConventions(conventions, 0),
+		Skills:      []Skill{},
+		Omitted:     droppedOmitted,
+	})
 }
 
-func encodeIndex(idx Index) (string, error) {
+func fitSkills(skills []Skill, omitted int, encodeFn func([]Skill, int) (string, error), limit int) (string, bool, error) {
+	out, err := encodeFn(skills, omitted)
+	if err != nil {
+		return "", false, err
+	}
+	if len(out) <= limit {
+		return out, true, nil
+	}
+	if len(skills) == 0 {
+		return out, false, nil
+	}
+	lo, hi := 0, len(skills)
+	best := ""
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		cand, cErr := encodeFn(skills[:mid], omitted+(len(skills)-mid))
+		if cErr != nil {
+			return "", false, cErr
+		}
+		if len(cand) <= limit {
+			best = cand
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best != "" {
+		return best, true, nil
+	}
+	fallback, fErr := encodeFn([]Skill{}, omitted+len(skills))
+	if fErr != nil {
+		return "", false, fErr
+	}
+	return fallback, len(fallback) <= limit, nil
+}
+
+func capConventions(conventions []ConventionContext, capBytes int) []ConventionContext {
+	out := make([]ConventionContext, len(conventions))
+	for i, item := range conventions {
+		if len(item.Content) <= capBytes {
+			out[i] = item
+			continue
+		}
+		out[i] = ConventionContext{
+			Name:      item.Name,
+			Path:      item.Path,
+			Content:   string(trimUTF8([]byte(item.Content), capBytes)),
+			Truncated: true,
+		}
+	}
+	return out
+}
+
+func encodeJSON(v any) (string, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(idx); err != nil {
+	if err := enc.Encode(v); err != nil {
 		return "", err
 	}
 	return strings.TrimRight(buf.String(), "\n"), nil
@@ -130,6 +242,33 @@ func Load(root string) Index {
 	fresh := scan(root)
 	cache[root] = fresh
 	return fresh
+}
+
+// LoadContext returns the live workspace context with inlined AGENTS.md/CLAUDE.md bodies and the up-to-date skills index.
+func LoadContext(root string) WorkspaceContext {
+	root = runtime.Canonical(root)
+	idx := Load(root)
+	conventions := make([]ConventionContext, 0, len(idx.Conventions))
+	for _, item := range idx.Conventions {
+		content, truncated, ok := readConventionBody(root, item.Path, MaxConventionContentBytes)
+		if !ok {
+			continue
+		}
+		conventions = append(conventions, ConventionContext{
+			Name:      item.Name,
+			Path:      item.Path,
+			Content:   content,
+			Truncated: truncated,
+		})
+	}
+	skillsCopy := make([]Skill, len(idx.Skills))
+	copy(skillsCopy, idx.Skills)
+	return WorkspaceContext{
+		Workspace:   idx.Workspace,
+		Conventions: conventions,
+		Skills:      skillsCopy,
+		Omitted:     idx.Omitted,
+	}
 }
 
 // Render appends the index to static. The workspace root and convention files
@@ -351,6 +490,64 @@ func isRegular(path string) bool {
 		return false
 	}
 	return info.Mode().IsRegular()
+}
+
+func readConventionBody(root, rawPath string, limit int) (string, bool, bool) {
+	allowed, err := allow(root, rawPath)
+	if err != nil || !isRegular(allowed) {
+		return "", false, false
+	}
+	file, err := os.Open(allowed)
+	if err != nil {
+		return "", false, false
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil {
+		return "", false, false
+	}
+	head := raw
+	if len(head) > 8192 {
+		head = head[:8192]
+	}
+	if bytes.IndexByte(head, 0) >= 0 {
+		return binaryConventionNote, true, true
+	}
+	truncated := len(raw) > limit
+	if truncated {
+		raw = trimUTF8(raw, limit)
+	}
+	return strings.ToValidUTF8(string(raw), "\uFFFD"), truncated, true
+}
+
+func trimUTF8(data []byte, limit int) []byte {
+	if limit <= 0 {
+		return nil
+	}
+	if limit > len(data) {
+		limit = len(data)
+	}
+	raw := data[:limit]
+	i := len(raw)
+	for i > 0 && raw[i-1]&0xC0 == 0x80 {
+		i--
+	}
+	if i > 0 {
+		lead := raw[i-1]
+		if lead >= 0xC0 {
+			expected := 2
+			if lead >= 0xE0 {
+				expected = 3
+			}
+			if lead >= 0xF0 {
+				expected = 4
+			}
+			if len(raw)-(i-1) < expected {
+				return raw[:i-1]
+			}
+		}
+	}
+	return raw
 }
 
 func readHead(path string) (string, error) {

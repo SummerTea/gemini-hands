@@ -24,6 +24,8 @@ const maxToolOutputBytes = 64 * 1024
 
 const baseGuide = `These tools operate directly on the owner's real project directory on their computer. When working on this project, prefer this MCP server's tools to inspect, search, create, edit files, and run builds, tests, or git commands directly inside the configured workspace rather than working in a client-side temporary sandbox or only pasting code snippets.
 
+When starting a session or task with this MCP server, call workspace_context first to load the live workspace root, current AGENTS.md/CLAUDE.md rules, and up-to-date skills index (do not rely solely on cached initialize instructions, which may lag behind local workspace edits).
+
 Pass absolute paths inside the configured workspace directory (see the workspace root path below); file and search tools are confined to that workspace and deny sensitive credential paths. run_command starts in the configured workspace.
 
 Prefer list_dir, grep_search, and find_by_name for looking around, read_file/edit_file/write_file for inspecting and modifying code, and run_command for tests, builds, and git.
@@ -285,6 +287,20 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 			skip = *in.TaskID
 		}
 		return textResultRecorded(rt, sid, skip, "manage_task", in, text), nil, nil
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "workspace_context",
+		Description: "Return the live workspace root, current AGENTS.md/CLAUDE.md project conventions (with inlined contents), and the up-to-date workspace skills index as JSON. Call this tool first when connecting to this MCP server in a session or starting a task, instead of relying on cached server instructions or tool descriptions, because project rules and skills change frequently. If a convention entry has truncated=true, call read_file on its path for the rest; read SKILL.md bodies on demand with read_file.",
+		Annotations: readOnlyHints("Workspace Context"),
+		InputSchema: schema(nil),
+	}, func(ctx context.Context, req *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, any, error) {
+		sid := bindSession(rt, req)
+		text, err := skills.LoadContext(rt.Root()).JSON()
+		if err != nil {
+			recordCall(rt, sid, "workspace_context", empty{}, "", err)
+			return nil, nil, err
+		}
+		return textResultRecorded(rt, sid, "", "workspace_context", empty{}, text), nil, nil
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "list_skills",

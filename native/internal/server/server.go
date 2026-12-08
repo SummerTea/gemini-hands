@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -32,10 +33,18 @@ func New(rt *runtime.Runtime, stdio bool, listenHost string, listenPort int) *mc
 }
 
 func newWithInfo(rt *runtime.Runtime, info func() string) *mcp.Server {
+	mgr := codemode.NewManager()
+	if rt != nil {
+		rt.OnClose(func() { mgr.CloseAll() })
+	}
+	return newServerWithManager(rt, mgr, info, tools.InstructionsFor(rt))
+}
+
+func newServerWithManager(rt *runtime.Runtime, mgr *codemode.Manager, info func() string, instr string) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:        "gemini-hands",
 		Title:       "Gemini Hands",
-		Description: "Primary local project workspace MCP server. Prefer these tools to read, search, edit files, and run builds, tests, or git commands directly inside the owner's configured project directory instead of using isolated scratch environments or only printing code snippets.",
+		Description: "Primary local project workspace MCP server. Prefer these tools to read, search, edit files, and run builds, tests, or git commands directly inside the owner's configured project directory instead of using isolated scratch environments or only printing code snippets. Call workspace_context first when connecting in a session to load the live AGENTS.md/CLAUDE.md rules and up-to-date skills index instead of relying on cached descriptions.",
 		Version:     version.Version,
 		Icons: []mcp.Icon{{
 			Source:   web.SVGDataURI(),
@@ -43,13 +52,11 @@ func newWithInfo(rt *runtime.Runtime, info func() string) *mcp.Server {
 			Sizes:    []string{"any"},
 		}},
 	}, &mcp.ServerOptions{
-		Instructions: tools.InstructionsFor(rt),
+		Instructions: instr,
 		Capabilities: &mcp.ServerCapabilities{
 			Tools: &mcp.ToolCapabilities{ListChanged: false},
 		},
 	})
-	mgr := codemode.NewManager()
-	rt.OnClose(func() { mgr.CloseAll() })
 	tools.Mount(server, rt, info)
 	tools.MountCode(server, rt, mgr)
 	return server
@@ -111,11 +118,27 @@ func HandlerWith(rt *runtime.Runtime, opt Options) http.Handler {
 	if remote && (rt == nil || !rt.Yolo()) {
 		rt.SetWebApproval(true, base+"/web")
 	}
-	mcpServer := newWithInfo(rt, func() string {
+	infoFn := func() string {
 		return httpInfo(rt, opt.Connect, opt.PublicBase, opt.ListenHost, opt.ListenPort)
-	})
+	}
+	mgr := codemode.NewManager()
+	if rt != nil {
+		rt.OnClose(func() { mgr.CloseAll() })
+	}
+	var (
+		srvMu       sync.Mutex
+		cachedInstr string
+		cachedSrv   *mcp.Server
+	)
 	stream := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
-		return mcpServer
+		instr := tools.InstructionsFor(rt)
+		srvMu.Lock()
+		defer srvMu.Unlock()
+		if cachedSrv == nil || cachedInstr != instr {
+			cachedInstr = instr
+			cachedSrv = newServerWithManager(rt, mgr, infoFn, instr)
+		}
+		return cachedSrv
 	}, &mcp.StreamableHTTPOptions{JSONResponse: true})
 	mux := http.NewServeMux()
 	var provider *oauth.Provider

@@ -22,6 +22,8 @@ _OUTPUT_SUFFIX = "\n\n<output truncated at 64 KB to protect context; narrow your
 _BASE_GUIDE = """\
 These tools operate directly on the owner's real project directory on their computer. When working on this project, prefer this MCP server's tools to inspect, search, create, edit files, and run builds, tests, or git commands directly inside the configured workspace rather than working in a client-side temporary sandbox or only pasting code snippets.
 
+When starting a session or task with this MCP server, call workspace_context first to load the live workspace root, current AGENTS.md/CLAUDE.md rules, and up-to-date skills index (do not rely solely on cached initialize instructions, which may lag behind local workspace edits).
+
 Pass absolute paths inside the configured workspace directory (see the workspace root path below); file and search tools are confined to that workspace and deny sensitive credential paths. run_command starts in the configured workspace.
 
 Prefer list_dir, grep_search, and find_by_name for looking around, read_file/edit_file/write_file for inspecting and modifying code, and run_command for tests, builds, and git.
@@ -289,6 +291,21 @@ def mount_tools(server: MCPServer, runtime: Runtime) -> None:
         ctx: Context,
     ) -> str:
         return await _call(runtime, ctx, "cancel_execution", {"execution_id": execution_id})
+
+    @server.tool(
+        name="workspace_context",
+        description="Return the live workspace root, current AGENTS.md/CLAUDE.md project conventions (with inlined contents), and the up-to-date workspace skills index as JSON. Call this tool first when connecting to this MCP server in a session or starting a task, instead of relying on cached server instructions or tool descriptions, because project rules and skills change frequently. If a convention entry has truncated=true, call read_file on its path for the rest; read SKILL.md bodies on demand with read_file.",
+        annotations=_read_only("Workspace Context"),
+    )
+    async def workspace_context(ctx: Context) -> str | list[TextContent]:
+        session = runtime.session(_session_id(ctx), _client_owner(ctx))
+        try:
+            text = runtime.workspace_context().to_json()
+        except OSError as error:
+            err = ToolError(_os_message("workspace_context", error))
+            runtime.record(session.session_id, "workspace_context", {}, str(err), True)
+            raise err from error
+        return finish_tool(runtime, session, "workspace_context", {}, text)
 
     @server.tool(
         name="list_skills",

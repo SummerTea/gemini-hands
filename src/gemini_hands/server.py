@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from typing import Any
 
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.mcpserver import MCPServer
@@ -24,8 +26,43 @@ from gemini_hands.web import WebGate, mount_approval, mount_web
 SERVER_DESCRIPTION = (
     "Primary local project workspace MCP server. Prefer these tools to read, search, edit files, "
     "and run builds, tests, or git commands directly inside the owner's configured project directory "
-    "instead of using isolated scratch environments or only printing code snippets."
+    "instead of using isolated scratch environments or only printing code snippets. "
+    "Call workspace_context first when connecting in a session to load the live AGENTS.md/CLAUDE.md rules "
+    "and up-to-date skills index instead of relying on cached descriptions."
 )
+
+
+class _DynamicInstructionsMCPServer(MCPServer):
+    """MCPServer subclass that evaluates initialize/discover instructions on demand."""
+
+    def __init__(self, *args: Any, instructions_fn: Callable[[], str], **kwargs: Any) -> None:
+        self._instructions_fn = instructions_fn
+        super().__init__(*args, instructions=instructions_fn(), **kwargs)
+        lowlevel = self._lowlevel_server
+        orig_create_init = lowlevel.create_initialization_options
+
+        def _create_init_options(
+            notification_options: Any = None,
+            experimental_capabilities: dict[str, dict[str, Any]] | None = None,
+            extensions: dict[str, dict[str, Any]] | None = None,
+        ) -> Any:
+            lowlevel.instructions = self._instructions_fn()
+            return orig_create_init(notification_options, experimental_capabilities, extensions)
+
+        lowlevel.create_initialization_options = _create_init_options  # type: ignore[method-assign]
+
+        async def _refresh_instructions(ctx: Any, call_next: Any) -> Any:
+            if getattr(ctx, "method", None) in {"initialize", "server/discover"}:
+                lowlevel.instructions = self._instructions_fn()
+            return await call_next(ctx)
+
+        lowlevel.middleware.insert(0, _refresh_instructions)
+
+    @property
+    def instructions(self) -> str | None:
+        fresh = self._instructions_fn()
+        self._lowlevel_server.instructions = fresh
+        return fresh
 
 
 def build_server(
@@ -68,11 +105,11 @@ def build_server(
             required_scopes=["gemini-hands"],
             validate_token_resource=False,
         )
-    server = MCPServer(
+    server = _DynamicInstructionsMCPServer(
         name="gemini-hands",
         title=TITLE,
         description=SERVER_DESCRIPTION,
-        instructions=instructions(runtime.workspace_root(), runtime),
+        instructions_fn=lambda: instructions(runtime.workspace_root(), runtime),
         icons=server_icons(endpoint.public_base_url),
         auth_server_provider=provider,
         auth=auth,
@@ -207,11 +244,11 @@ def build_stdio_server(
     """Build the stdio MCP server. Does not start the transport."""
     runtime = Runtime(hold_ms, workspace)
     _apply_runtime_policy(runtime, audit_path, disable_sandbox, sandbox_ro, yolo)
-    server = MCPServer(
+    server = _DynamicInstructionsMCPServer(
         name="gemini-hands",
         title=TITLE,
         description=SERVER_DESCRIPTION,
-        instructions=instructions(runtime.workspace_root(), runtime),
+        instructions_fn=lambda: instructions(runtime.workspace_root(), runtime),
         icons=server_icons(None),
     )
     mount_tools(server, runtime)

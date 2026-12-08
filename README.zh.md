@@ -364,7 +364,7 @@ gemini-hands init --connect public --public-url https://space.example.com --port
 
 参数是 PascalCase。路径必须是绝对路径。没有单独的「打开工作区」步骤。
 
-`initialize` 时，服务端会在 `instructions` 里附上一段短索引：工作区根路径、存在的 `AGENTS.md` 和 `CLAUDE.md`，以及 `.agents/skills/*/SKILL.md` 里每个技能的 `name — description — 绝对路径`。文件正文不放进索引，需要时用 `read_file`。技能列表超出 instructions 预算时，调用 `list_skills` 获取完整 JSON 索引。
+`initialize` 时，服务端会在 `instructions` 里附上一段短索引（新会话建立时动态刷新）：工作区根路径、存在的 `AGENTS.md` 和 `CLAUDE.md`，以及 `.agents/skills/*/SKILL.md` 里每个技能的 `name — description — 绝对路径`。由于 Gemini 等 MCP 客户端会跨变更缓存 `initialize` 的 `instructions` 与工具描述，建议会话连接时先调用 `workspace_context` 获取实时内联的 `AGENTS.md` / `CLAUDE.md` 正文与最新技能索引。`SKILL.md` 正文仍按需用 `read_file` 读取；如果只需技能索引，也可调用 `list_skills`。
 
 | 工具 | 作用 |
 |---|---|
@@ -379,6 +379,7 @@ gemini-hands init --connect public --public-url https://space.example.com --port
 | `execute` | Code Mode：一段代码里调用 `await tools.read_file({"Path": "…"})`。Go worker 不是 CPython |
 | `poll_execution` | 等还在跑的 `execute` |
 | `cancel_execution` | 取消 `execute` |
+| `workspace_context` | 返回工作区实时上下文 JSON：工作区根路径、内联的 `AGENTS.md` / `CLAUDE.md` 正文（单文件上限 16 KB，超出带 `truncated`），以及最新 `.agents/skills/*/SKILL.md` 索引（不含技能正文），整包控制在 56 KB 内。会话连接时优先调用，避免依赖客户端缓存 |
 | `list_skills` | 返回工作区技能索引 JSON：每个 `.agents/skills/*/SKILL.md` 的名字、一行描述和绝对路径，以及存在的 `AGENTS.md` / `CLAUDE.md`。不含文件正文。JSON 控制在 56 KB 内，装不下的技能计入 `omitted` |
 | `server_info` | 当前接法和 MCP 地址，并带 `sandbox`（`seatbelt`、`bwrap` 或 `none`）。不读文件 |
 
@@ -390,7 +391,7 @@ gemini-hands init --connect public --public-url https://space.example.com --port
 
 **工作目录。** `workspace`（默认家目录）既是 `run_command` 的起始目录，也是所有文件与搜索工具的目录白名单。工作目录之外的路径（包括指向外部的符号链接）以及敏感凭据目录（`~/.gemini-hands`、`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.kube`、`~/.docker`、`~/.gemini`、`~/.config/gh`、`~/.config/gcloud`）对文件工具拒绝。当 `sandbox` 为 `none`（Seatbelt 或 bubblewrap 不可用、处于嵌套沙箱，或使用了 `--no-sandbox` / `GEMINI_HANDS_NO_SANDBOX=1`）时，`run_command` 也会拒绝命令里写出的这些路径。沙箱开启时，`run_command` 运行在可写的虚拟 `$HOME` 中，只允许只读 `~/.ssh/config` 和 `known_hosts`；SSH 私钥与其他凭据/个人目录仍然被拦截。见下方「命令沙箱」。
 
-**初始化索引。** MCP `initialize` 下发的 `instructions` 以工具说明开头，接着是 `Workspace root:`，然后是工作区根下存在的 `AGENTS.md` 和 `CLAUDE.md`。每一行约定都带绝对路径，并说明动手前先读。技能只索引 `<workspace>/.agents/skills/*/SKILL.md`，不扫描 `.claude/skills`、`.opencode/skills`，也不扫描工作区根下的 `skills/`。每个技能一行，格式是 `name — description — 绝对路径`，取自 YAML frontmatter。这份 frontmatter 不可信：`name` 和 `description` 会清洗并限长，文件正文不会复制进 instructions。需要全文时再用 `read_file`。索引在服务启动时构建，并一直复用到约定文件或 `SKILL.md` 的 mtime 变化，因此普通工具调用不会再次遍历技能目录。instructions 控制在 8 KB 以内。工作区根路径和约定文件排在最前。技能列不下时，保留按名称排在前面的条目，末尾加上 `… and M more skills, call list_skills`。`list_skills` 返回 JSON 索引，最多 200 个技能，并把 JSON 控制在 56 KB 内，装不下的部分计入 `omitted`。
+**初始化索引。** MCP `initialize` 下发的 `instructions` 以工具说明开头，接着是 `Workspace root:`，然后是工作区根下存在的 `AGENTS.md` 和 `CLAUDE.md`。每一行约定都带绝对路径，并说明动手前先读。技能只索引 `<workspace>/.agents/skills/*/SKILL.md`，不扫描 `.claude/skills`、`.opencode/skills`，也不扫描工作区根下的 `skills/`。每个技能一行，格式是 `name — description — 绝对路径`，取自 YAML frontmatter。这份 frontmatter 不可信：`name` 和 `description` 会清洗并限长，文件正文不会复制进 instructions。需要全文时再用 `read_file`。索引会在约定文件或 `SKILL.md` 的 mtime 变化时动态刷新给新发起的 `initialize` 会话，普通工具调用不会再次遍历技能目录。instructions 控制在 8 KB 以内。工作区根路径和约定文件排在最前。技能列不下时，保留按名称排在前面的条目，末尾加上 `… and M more skills, call list_skills`。`workspace_context` 会实时读取并内联 `AGENTS.md` / `CLAUDE.md` 正文（单文件上限 16 KB）及最新技能索引（整包 56 KB 上限），帮助带缓存的客户端一次拉取最新规则；`list_skills` 返回不含正文的 JSON 索引，最多 200 个技能，并把 JSON 控制在 56 KB 内，装不下的部分计入 `omitted`。
 
 **等待。** 非守护命令在服务端等到结束，最长约 `holdMs`（默认 45 秒）。超时返回 task id，再用 `manage_task` + `Action=status` + `TaskId`。
 
@@ -411,7 +412,7 @@ gemini-hands init --connect public --public-url https://space.example.com --port
 
 **审计日志。** 工具调用追加到 `~/.gemini-hands/audit.jsonl`（可用 `--audit-log` 或 `GEMINI_HANDS_AUDIT_LOG` 改路径；`off` / `none` 或 `--no-audit-log` 关闭）。每行是 JSON，字段为 `ts`、`session`、`tool`、`args`、`output`、`isError`。文件权限 `0600`。满 5 MiB 改名为 `audit.jsonl.1` 再开新文件。参数截到 500 字，输出截到 1500 字。内存里的审计页仍只留最近 200 条。
 
-**输出上限。** 单次工具回复截到 64 KB，并注明收窄查询。`list_skills` 的 JSON 更早截断，上限 56 KB。Code Mode 的日志不超过 8 KB，完成时的 `result` 不超过 24 KB，`error` 不超过 4 KB。结果被截会带 `truncated` 和 `truncation_note`；日志被截会带 `logs_truncated`。
+**输出上限。** 单次工具回复截到 64 KB，并注明收窄查询。`workspace_context` 和 `list_skills` 的 JSON 更早截断，上限 56 KB（其中 `workspace_context` 单份约定正文最多内联 16 KB）。Code Mode 的日志不超过 8 KB，完成时的 `result` 不超过 24 KB，`error` 不超过 4 KB。结果被截会带 `truncated` 和 `truncation_note`；日志被截会带 `logs_truncated`。
 
 **Code Mode。** 一次改很多文件用 `execute`，在独立 worker 里调 `tools.*`。每次 `await tools.*` 返回 `{"text": str, "isError": bool}`。单次最多 64 次工具调用、最多 6 个并发、最长运行 120 秒；禁止 `import`、私有属性访问和 `Confirm: true`。Python 二进制把这个 worker 作为 async Python 运行，因此 `round` 和 `sleep` 接受整数的方式和 CPython 一样。Go worker 不是 CPython。它接受 worker 允许的内置函数、推导式、`for`、`try`、f-string、`def` 和 `await tools.*`。`class`、`with`、`match`、`yield`、海象赋值和装饰器会被拒绝。`re` 是 RE2，不支持反向引用和环视。后台任务在两次调用之间结束时，完成通知单独成一块文本，不拼进工具的 JSON 或文件正文，避免把载荷弄坏。
 

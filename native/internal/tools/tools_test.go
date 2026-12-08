@@ -59,7 +59,7 @@ func TestGuideTextModes(t *testing.T) {
 	}
 	for _, mode := range []string{"seatbelt", "none"} {
 		got := guideText(mode)
-		if !strings.Contains(got, "prefer this MCP server's tools") || !strings.Contains(got, "configured workspace") {
+		if !strings.Contains(got, "prefer this MCP server's tools") || !strings.Contains(got, "configured workspace") || !strings.Contains(got, "workspace_context") {
 			t.Fatalf("expected workspace-first guidance in %s guide: %s", mode, got)
 		}
 		if mode == "none" && strings.Contains(got, "/tmp") {

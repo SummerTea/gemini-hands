@@ -23,13 +23,18 @@ from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from gemini_hands.files import _trim_utf8_bytes
+
 MAX_SKILLS = 200
 INSTRUCTION_BUDGET = 8192
 MAX_SKILLS_JSON_BYTES = 56 * 1024
+MAX_CONVENTION_CONTENT_BYTES = 16 * 1024
+MAX_CONTEXT_JSON_BYTES = MAX_SKILLS_JSON_BYTES
 NAME_LIMIT = 64
 DESCRIPTION_LIMIT = 160
 _FRONTMATTER_BYTES = 8192
 _NO_DESCRIPTION = "(no description)"
+_BINARY_CONVENTION_NOTE = "Binary file. It was not inlined."
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 Allow = Callable[[Path], Path]
@@ -39,6 +44,14 @@ Allow = Callable[[Path], Path]
 class Convention:
     name: str
     path: str
+
+
+@dataclass(frozen=True)
+class ConventionContext:
+    name: str
+    path: str
+    content: str
+    truncated: bool
 
 
 @dataclass(frozen=True)
@@ -61,21 +74,54 @@ class CapabilityIndex:
         return self.json_within(MAX_SKILLS_JSON_BYTES)
 
     def json_within(self, limit: int) -> str:
-        out = _encode_index(self)
-        if len(out.encode("utf-8")) <= limit or not self.skills:
+        def encode(skills: tuple[Skill, ...], omitted: int) -> str:
+            return _encode_index(
+                CapabilityIndex(
+                    workspace=self.workspace,
+                    conventions=self.conventions,
+                    skills=skills,
+                    omitted=omitted,
+                    stamp=self.stamp,
+                )
+            )
+
+        out, _ = _fit_skills(self.skills, self.omitted, encode, limit)
+        return out
+
+
+@dataclass(frozen=True)
+class WorkspaceContext:
+    workspace: str
+    conventions: tuple[ConventionContext, ...]
+    skills: tuple[Skill, ...]
+    omitted: int
+
+    def to_json(self) -> str:
+        """Encode the live workspace context within the 56 KB JSON cap."""
+        return self.json_within(MAX_CONTEXT_JSON_BYTES)
+
+    def json_within(self, limit: int) -> str:
+        out, fits = _fit_skills(
+            self.skills,
+            self.omitted,
+            lambda skills, omitted: _encode_context(self.workspace, self.conventions, skills, omitted),
+            limit,
+        )
+        if fits or not self.conventions:
             return out
-        lo, hi = 0, len(self.skills)
+
+        dropped_omitted = self.omitted + len(self.skills)
+        hi = max((len(item.content.encode("utf-8")) for item in self.conventions), default=0)
+        lo = 0
         best = ""
         while lo <= hi:
             mid = lo + (hi - lo) // 2
-            trimmed = CapabilityIndex(
-                workspace=self.workspace,
-                conventions=self.conventions,
-                skills=self.skills[:mid],
-                omitted=self.omitted + (len(self.skills) - mid),
-                stamp=self.stamp,
+            cand = _encode_context(
+                self.workspace,
+                _cap_conventions(self.conventions, mid),
+                (),
+                dropped_omitted,
             )
-            cand = _encode_index(trimmed)
             if len(cand.encode("utf-8")) <= limit:
                 best = cand
                 lo = mid + 1
@@ -83,14 +129,12 @@ class CapabilityIndex:
                 hi = mid - 1
         if best:
             return best
-        trimmed = CapabilityIndex(
-            workspace=self.workspace,
-            conventions=self.conventions,
-            skills=(),
-            omitted=self.omitted + len(self.skills),
-            stamp=self.stamp,
+        return _encode_context(
+            self.workspace,
+            _cap_conventions(self.conventions, 0),
+            (),
+            dropped_omitted,
         )
-        return _encode_index(trimmed)
 
 
 def stamp(workspace: Path, allow: Allow) -> tuple:
@@ -130,6 +174,28 @@ def scan(workspace: Path, allow: Allow) -> CapabilityIndex:
         skills=tuple(skills),
         omitted=omitted,
         stamp=stamp(root, allow),
+    )
+
+
+def load_workspace_context(
+    workspace: Path,
+    allow: Allow,
+    index: CapabilityIndex | None = None,
+) -> WorkspaceContext:
+    """Build live workspace context with inlined AGENTS.md/CLAUDE.md bodies and skills index."""
+    idx = index if index is not None else scan(workspace, allow)
+    conventions: list[ConventionContext] = []
+    for item in idx.conventions:
+        loaded = _read_convention_body(Path(item.path), allow, MAX_CONVENTION_CONTENT_BYTES)
+        if loaded is None:
+            continue
+        content, truncated = loaded
+        conventions.append(ConventionContext(item.name, item.path, content, truncated))
+    return WorkspaceContext(
+        workspace=idx.workspace,
+        conventions=tuple(conventions),
+        skills=idx.skills,
+        omitted=idx.omitted,
     )
 
 
@@ -202,6 +268,91 @@ def _encode_index(index: CapabilityIndex) -> str:
         "omitted": index.omitted,
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _encode_context(
+    workspace: str,
+    conventions: tuple[ConventionContext, ...],
+    skills: tuple[Skill, ...],
+    omitted: int,
+) -> str:
+    payload = {
+        "workspace": workspace,
+        "conventions": [
+            {
+                "name": item.name,
+                "path": item.path,
+                "content": item.content,
+                "truncated": item.truncated,
+            }
+            for item in conventions
+        ],
+        "skills": [
+            {"name": item.name, "description": item.description, "path": item.path}
+            for item in skills
+        ],
+        "omitted": omitted,
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _fit_skills(
+    skills: tuple[Skill, ...],
+    omitted: int,
+    encode_fn: Callable[[tuple[Skill, ...], int], str],
+    limit: int,
+) -> tuple[str, bool]:
+    out = encode_fn(skills, omitted)
+    if len(out.encode("utf-8")) <= limit:
+        return out, True
+    if not skills:
+        return out, False
+    lo, hi = 0, len(skills)
+    best = ""
+    while lo <= hi:
+        mid = lo + (hi - lo) // 2
+        cand = encode_fn(skills[:mid], omitted + (len(skills) - mid))
+        if len(cand.encode("utf-8")) <= limit:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if best:
+        return best, True
+    fallback = encode_fn((), omitted + len(skills))
+    return fallback, len(fallback.encode("utf-8")) <= limit
+
+
+def _cap_conventions(
+    conventions: tuple[ConventionContext, ...],
+    cap: int,
+) -> tuple[ConventionContext, ...]:
+    out: list[ConventionContext] = []
+    for item in conventions:
+        raw = item.content.encode("utf-8")
+        if len(raw) <= cap:
+            out.append(item)
+            continue
+        trimmed = _trim_utf8_bytes(raw, cap).decode("utf-8", errors="replace")
+        out.append(ConventionContext(item.name, item.path, trimmed, True))
+    return tuple(out)
+
+
+def _read_convention_body(path: Path, allow: Allow, limit: int) -> tuple[str, bool] | None:
+    allowed = _try_allow(allow, path)
+    if allowed is None or not _is_regular(allowed):
+        return None
+    try:
+        with allowed.open("rb") as handle:
+            raw = handle.read(limit + 1)
+    except OSError:
+        return None
+    if b"\0" in raw[:8192]:
+        return _BINARY_CONVENTION_NOTE, True
+    truncated = len(raw) > limit
+    if truncated:
+        raw = _trim_utf8_bytes(raw, limit)
+    return raw.decode("utf-8", errors="replace"), truncated
 
 
 def sanitize_field(text: str, limit: int) -> str:
