@@ -21,7 +21,16 @@ const (
 	maxFailures   = 10
 	failureWindow = time.Minute
 	maxTracked    = 256
+	maxFormBytes  = 64 * 1024
 )
+
+func setWebSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+}
 
 // Gate protects the audit page with the owner password.
 type Gate struct {
@@ -61,9 +70,15 @@ func (g *Gate) Routes(mux *http.ServeMux) {
 }
 
 func (g *Gate) login(w http.ResponseWriter, r *http.Request) {
+	setWebSecurityHeaders(w)
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	message := ""
 	status := http.StatusOK
 	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 		key := clientKey(r)
 		if g.throttled(key) {
 			message = "Too many failed login attempts. Try again in a minute."
@@ -94,6 +109,11 @@ func (g *Gate) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gate) page(w http.ResponseWriter, r *http.Request) {
+	setWebSecurityHeaders(w)
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	if !g.allow(r) {
 		http.Redirect(w, r, "/web/login", http.StatusSeeOther)
 		return
@@ -157,10 +177,16 @@ func (g *Gate) page(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gate) decide(approve bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		setWebSecurityHeaders(w)
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		if !g.allow(r) {
 			http.Redirect(w, r, "/web/login", http.StatusSeeOther)
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 		_ = r.ParseForm()
 		g.rt.DecideApproval(r.FormValue("approval_id"), approve)
 		http.Redirect(w, r, "/web", http.StatusSeeOther)
@@ -168,10 +194,16 @@ func (g *Gate) decide(approve bool) http.HandlerFunc {
 }
 
 func (g *Gate) kill(w http.ResponseWriter, r *http.Request) {
+	setWebSecurityHeaders(w)
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	if !g.allow(r) {
 		http.Redirect(w, r, "/web/login", http.StatusSeeOther)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	_ = r.ParseForm()
 	id := r.FormValue("task_id")
 	runtime.KillByID(g.rt, id)

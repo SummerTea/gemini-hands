@@ -20,7 +20,7 @@ type Runtime struct {
 
 	mu               sync.Mutex
 	sessions         map[string]*Session
-	locks            map[string]*sync.Mutex
+	locks            map[string]*pathLock
 	requireWeb       bool
 	approvalURL      string
 	yolo             bool
@@ -47,6 +47,11 @@ type Session struct {
 	lastSeen time.Time
 }
 
+type pathLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 type notice struct {
 	taskID string
 	text   string
@@ -61,7 +66,7 @@ func New(holdMs int, workspace string) *Runtime {
 		HoldMs:         holdMs,
 		Workspace:      workspace,
 		sessions:       make(map[string]*Session),
-		locks:          make(map[string]*sync.Mutex),
+		locks:          make(map[string]*pathLock),
 		yolo:           os.Getenv("GEMINI_HANDS_YOLO") == "1",
 		sandboxEnabled: sandboxAvailable(),
 	}
@@ -294,12 +299,21 @@ func (rt *Runtime) WithPath(path string, fn func() error) error {
 	rt.mu.Lock()
 	lk := rt.locks[path]
 	if lk == nil {
-		lk = &sync.Mutex{}
+		lk = &pathLock{}
 		rt.locks[path] = lk
 	}
+	lk.refs++
 	rt.mu.Unlock()
-	lk.Lock()
-	defer lk.Unlock()
+	lk.mu.Lock()
+	defer func() {
+		lk.mu.Unlock()
+		rt.mu.Lock()
+		lk.refs--
+		if lk.refs == 0 && rt.locks[path] == lk {
+			delete(rt.locks, path)
+		}
+		rt.mu.Unlock()
+	}()
 	return fn()
 }
 

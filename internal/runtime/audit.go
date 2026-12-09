@@ -15,6 +15,7 @@ import (
 
 const (
 	approvalTTL       = 5 * time.Minute
+	maxApprovals      = 128
 	maxAuditFileBytes = 5 * 1024 * 1024
 )
 
@@ -135,6 +136,20 @@ func (rt *Runtime) RequestApproval(sessionID, command, reason string) Approval {
 	}
 	if rt.approvals == nil {
 		rt.approvals = map[string]Approval{}
+	}
+	for len(rt.approvals) >= maxApprovals {
+		var oldestKey string
+		var oldestExp time.Time
+		for key, existing := range rt.approvals {
+			if oldestKey == "" || existing.Expires.Before(oldestExp) {
+				oldestKey = key
+				oldestExp = existing.Expires
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(rt.approvals, oldestKey)
 	}
 	rt.approvals[item.ID] = item
 	return item

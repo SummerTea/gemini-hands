@@ -1,7 +1,9 @@
 package codemode
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -179,5 +181,23 @@ func TestManagerTruncatesLargeResultAndLogs(t *testing.T) {
 	}
 	if totalLogBytes > maxLogTotalBytes {
 		t.Fatalf("log bytes=%d exceeded budget %d", totalLogBytes, maxLogTotalBytes)
+	}
+}
+
+func TestManagerContextCancellation(t *testing.T) {
+	mgr := NewManager()
+	t.Cleanup(func() { mgr.CloseAll() })
+	rt := runtime.New(2000, t.TempDir())
+	noop := func(string, string, map[string]any) (string, error) { return "", nil }
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := mgr.StartContext(ctx, rt, "s1", "await sleep(30)\nreturn 1\n", 5000, noop)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("StartContext did not wake promptly on ctx cancellation")
 	}
 }

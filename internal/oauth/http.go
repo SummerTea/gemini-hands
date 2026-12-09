@@ -87,7 +87,7 @@ func (p *Provider) register(w http.ResponseWriter, r *http.Request) {
 		TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
 		Scope                   string   `json:"scope"`
 	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil {
+	if json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body) != nil {
 		oauthErr(w, http.StatusBadRequest, "invalid_client_metadata", "body is not JSON")
 		return
 	}
@@ -156,6 +156,10 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 	client, ok := p.Client(q.Get("client_id"))
 	if !ok {
 		http.Error(w, "unknown client", http.StatusBadRequest)
+		return
+	}
+	if method := strings.TrimSpace(q.Get("code_challenge_method")); method != "" && method != "S256" {
+		oauthErr(w, http.StatusBadRequest, "invalid_request", "code_challenge_method must be S256")
 		return
 	}
 	scopes := strings.Fields(q.Get("scope"))
@@ -270,9 +274,11 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		writeTokenError(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	switch values.Get("grant_type") {
 	case "authorization_code":
-		issued, err := p.ExchangeCode(clientID, values.Get("code"), values.Get("code_verifier"))
+		issued, err := p.ExchangeCodeWithRedirect(clientID, values.Get("code"), values.Get("code_verifier"), values.Get("redirect_uri"))
 		if err != nil {
 			writeTokenError(w, err)
 			return
@@ -380,12 +386,27 @@ func writeTokenError(w http.ResponseWriter, err error) {
 	oauthErr(w, status, oe.Code, oe.Description)
 }
 
+func setApprovalHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	// Do not set form-action 'self' here: browsers enforce form-action on the 303 redirect back to the OAuth client.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+}
+
 func (p *Provider) approveHTTP(w http.ResponseWriter, r *http.Request) {
+	setApprovalHeaders(w)
 	if r.Method == http.MethodGet {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(p.ApprovalPage(r.URL.Query().Get("txn"), "")))
 		return
 	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	_ = r.ParseForm()
 	txn := r.FormValue("txn")
 	target, err := p.Approve(txn, r.FormValue("owner_token"))

@@ -2,6 +2,7 @@
 package oauth
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -186,6 +187,9 @@ func (p *Provider) Authorize(client Client, redirect, challenge, resource, state
 	if !RedirectAllowed(redirect) {
 		return "", &Error{"invalid_request", "Redirect host is not allowed"}
 	}
+	if len(client.Redirects) > 0 && !containsURI(client.Redirects, redirect) {
+		return "", &Error{"invalid_request", "Redirect URI is not registered for this client"}
+	}
 	if resource != "" {
 		if _, ok := p.ResourceURLs[resource]; !ok {
 			return "", &Error{"invalid_target", "Unknown OAuth resource"}
@@ -276,13 +280,23 @@ func (p *Provider) Approve(txn, password string) (string, error) {
 
 // ExchangeCode turns a code into tokens. verifier is required when a challenge was stored.
 func (p *Provider) ExchangeCode(clientID, code, verifier string) (*Issued, error) {
+	return p.ExchangeCodeWithRedirect(clientID, code, verifier, "")
+}
+
+// ExchangeCodeWithRedirect turns a code into tokens and verifies redirectURI when supplied.
+func (p *Provider) ExchangeCodeWithRedirect(clientID, code, verifier, redirectURI string) (*Issued, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	found := p.codes[code]
 	if found == nil || found.ExpiresAt < float64(time.Now().Unix()) || found.ClientID != clientID {
 		return nil, &Error{"invalid_grant", "Unknown authorization code"}
 	}
+	if redirectURI != "" && found.RedirectURI != "" && redirectURI != found.RedirectURI {
+		delete(p.codes, code)
+		return nil, &Error{"invalid_grant", "Redirect URI mismatch"}
+	}
 	if found.CodeChallenge != "" && !pkce(found.CodeChallenge, verifier) {
+		delete(p.codes, code)
 		return nil, &Error{"invalid_grant", "PKCE verification failed"}
 	}
 	delete(p.codes, code)
@@ -653,10 +667,22 @@ func (p *Provider) saveLocked() {
 	_ = os.Rename(temp, p.StatePath)
 }
 
+func containsURI(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
 func pkce(challenge, verifier string) bool {
+	if verifier == "" {
+		return false
+	}
 	sum := sha256.Sum256([]byte(verifier))
 	got := base64.RawURLEncoding.EncodeToString(sum[:])
-	return got == challenge || challenge == verifier
+	return hmac.Equal([]byte(got), []byte(challenge))
 }
 
 func secret(n int) string {

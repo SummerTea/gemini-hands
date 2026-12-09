@@ -3,6 +3,7 @@ package codemode
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -45,10 +46,11 @@ func IsWorker(args []string) bool { return len(args) > 0 && args[0] == workerFla
 
 // Manager tracks execute snippets for one server.
 type Manager struct {
-	mu      sync.Mutex
-	items   map[string]*execution
-	seq     uint64
-	timeout time.Duration
+	mu       sync.Mutex
+	items    map[string]*execution
+	starting int
+	seq      uint64
+	timeout  time.Duration
 }
 
 // NewManager returns an empty execution table.
@@ -78,6 +80,14 @@ type execution struct {
 
 // Start validates code, launches the worker, and waits up to yieldMs.
 func (m *Manager) Start(rt *runtime.Runtime, sessionID, code string, yieldMs int, invoke Invoke) (string, error) {
+	return m.StartContext(context.Background(), rt, sessionID, code, yieldMs, invoke)
+}
+
+// StartContext validates code, launches the worker, and waits up to yieldMs or until ctx is canceled.
+func (m *Manager) StartContext(ctx context.Context, rt *runtime.Runtime, sessionID, code string, yieldMs int, invoke Invoke) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(code) == "" {
 		return "", toolerr.New("execute requires code")
 	}
@@ -92,7 +102,7 @@ func (m *Manager) Start(rt *runtime.Runtime, sessionID, code string, yieldMs int
 			running++
 		}
 	}
-	if running >= maxRunning {
+	if running+m.starting >= maxRunning {
 		m.mu.Unlock()
 		return "", toolerr.Newf("Already running %d scripts. Poll or cancel one first.", maxRunning)
 	}
@@ -103,10 +113,18 @@ func (m *Manager) Start(rt *runtime.Runtime, sessionID, code string, yieldMs int
 		m.mu.Unlock()
 		return snapshot(id, "failed", false, nil, err.Error(), nil, false), nil
 	}
+	m.starting++
 	m.mu.Unlock()
+
+	releaseStarting := func() {
+		m.mu.Lock()
+		m.starting--
+		m.mu.Unlock()
+	}
 
 	exe, err := os.Executable()
 	if err != nil {
+		releaseStarting()
 		return "", err
 	}
 	cmd := exec.Command(exe, workerFlag)
@@ -114,19 +132,23 @@ func (m *Manager) Start(rt *runtime.Runtime, sessionID, code string, yieldMs int
 	setWorkerAttr(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		releaseStarting()
 		return "", err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		releaseStarting()
 		return "", err
 	}
 	stderrBuf := newCappedBuffer(maxStderrBytes)
 	cmd.Stderr = stderrBuf
 	if err := cmd.Start(); err != nil {
+		releaseStarting()
 		return "", err
 	}
 
 	m.mu.Lock()
+	m.starting--
 	m.seq++
 	item := &execution{
 		id:      id,
@@ -149,16 +171,24 @@ func (m *Manager) Start(rt *runtime.Runtime, sessionID, code string, yieldMs int
 	}
 	skipConfirm := rt != nil && (rt.SandboxActive() || rt.Yolo())
 	go m.pump(item, code, timeout, toolTimeoutMs, skipConfirm, stdin, stdout, stderrBuf, invoke)
-	return waitSnap(item, yieldMs), nil
+	return waitSnapCtx(ctx, item, yieldMs)
 }
 
 // Poll waits on an execution that belongs to the session.
 func (m *Manager) Poll(sessionID, id string, yieldMs int) (string, error) {
+	return m.PollContext(context.Background(), sessionID, id, yieldMs)
+}
+
+// PollContext waits on an execution that belongs to the session, respecting ctx cancellation.
+func (m *Manager) PollContext(ctx context.Context, sessionID, id string, yieldMs int) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	item, err := m.get(sessionID, id)
 	if err != nil {
 		return "", err
 	}
-	return waitSnap(item, yieldMs), nil
+	return waitSnapCtx(ctx, item, yieldMs)
 }
 
 // Cancel kills a running execution.
@@ -408,6 +438,11 @@ func invokeTool(item *execution, name string, args any, skipConfirm bool, invoke
 }
 
 func waitSnap(item *execution, yieldMs int) string {
+	snap, _ := waitSnapCtx(context.Background(), item, yieldMs)
+	return snap
+}
+
+func waitSnapCtx(ctx context.Context, item *execution, yieldMs int) (string, error) {
 	if yieldMs < 1 {
 		yieldMs = 1
 	}
@@ -415,6 +450,8 @@ func waitSnap(item *execution, yieldMs int) string {
 	defer timer.Stop()
 	select {
 	case <-item.done:
+	case <-ctx.Done():
+		return "", ctx.Err()
 	case <-timer.C:
 	}
 	item.mu.Lock()
@@ -427,7 +464,7 @@ func waitSnap(item *execution, yieldMs int) string {
 	logs := append([]string(nil), item.logs...)
 	logsTruncated := item.logsTruncated
 	item.mu.Unlock()
-	return snapshot(item.id, status, status == "running", result, errText, logs, logsTruncated)
+	return snapshot(item.id, status, status == "running", result, errText, logs, logsTruncated), nil
 }
 
 func snapshot(id, status string, running bool, result any, errText string, logs []string, logsTruncated bool) string {

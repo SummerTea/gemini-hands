@@ -1,12 +1,16 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	stdruntime "runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -365,5 +369,49 @@ func TestYoloModeSkipsConfirmationAndEnvVar(t *testing.T) {
 	}
 	if pending := rt.PendingApprovals(); len(pending) != 0 {
 		t.Fatalf("expected no pending approvals in YOLO mode, got %+v", pending)
+	}
+}
+
+func TestRunCommandContextCancellationKeepsTaskTracked(t *testing.T) {
+	rt := New(5000, t.TempDir())
+	t.Cleanup(func() { rt.KillAll() })
+	session := rt.Session("cancel-sess")
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := RunCommandContext(ctx, rt, session, "sleep 30", false, 5000, false)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("RunCommandContext did not abort promptly on ctx cancel")
+	}
+	running := rt.RunningTasks()
+	if len(running) != 1 {
+		t.Fatalf("expected canceled wait to keep task tracked, got %d", len(running))
+	}
+	if !KillByID(rt, running[0].ID) {
+		t.Fatalf("failed to kill tracked task %s", running[0].ID)
+	}
+}
+
+func TestApprovalsCapAndPathLockCleanup(t *testing.T) {
+	rt := New(1000, t.TempDir())
+	for i := 0; i < maxApprovals+20; i++ {
+		rt.RequestApproval("sess", "rm -rf /tmp/test-"+strconv.Itoa(i), "test")
+	}
+	if pending := rt.PendingApprovals(); len(pending) > maxApprovals {
+		t.Fatalf("approvals grew past cap: %d > %d", len(pending), maxApprovals)
+	}
+
+	path := filepath.Join(rt.Workspace, "locked.txt")
+	if err := rt.WithPath(path, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	remaining := len(rt.locks)
+	rt.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected rt.locks to clean up after release, got %d", remaining)
 	}
 }

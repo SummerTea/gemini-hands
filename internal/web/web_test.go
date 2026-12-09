@@ -185,3 +185,87 @@ func TestWebConsoleLayoutAndControls(t *testing.T) {
 		t.Fatalf("expected idle message after /web/kill, got:\n%s", killBody)
 	}
 }
+
+func TestSecurityHeadersAndPostOnlyMutations(t *testing.T) {
+	rt := runtime.New(1000, t.TempDir())
+	rt.SetSandbox(false)
+	defer rt.KillAll()
+
+	gate := NewGate("secret-pw", rt, false)
+	mux := http.NewServeMux()
+	gate.Routes(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar}
+
+	loginPage, err := client.Get(ts.URL + "/web/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginPage.Body.Close()
+	assertWebSecHeaders(t, loginPage)
+
+	resp, err := client.Post(ts.URL+"/web/login", "application/x-www-form-urlencoded", strings.NewReader("owner_token=secret-pw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	assertWebSecHeaders(t, resp)
+
+	item := rt.RequestApproval("sess-csrf", "rm -rf /", "test")
+	sess := rt.Session("sess-csrf")
+	if _, runErr := runtime.RunCommand(rt, sess, "sleep 30", true, 500, false); runErr != nil {
+		t.Fatal(runErr)
+	}
+	tasks := rt.RunningTasks()
+	if len(tasks) != 1 {
+		t.Fatalf("expected 1 running task, got %d", len(tasks))
+	}
+
+	for _, path := range []string{
+		"/web/approve?approval_id=" + item.ID,
+		"/web/deny?approval_id=" + item.ID,
+		"/web/kill?task_id=" + tasks[0].ID,
+	} {
+		getResp, err := client.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		getResp.Body.Close()
+		if getResp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("GET %s status %d, want 405", path, getResp.StatusCode)
+		}
+	}
+
+	if pending := rt.PendingApprovals(); len(pending) != 1 || pending[0].ID != item.ID {
+		t.Fatalf("GET mutation altered pending approvals: %+v", pending)
+	}
+	if running := rt.RunningTasks(); len(running) != 1 {
+		t.Fatalf("GET /web/kill stopped task: %+v", running)
+	}
+}
+
+func assertWebSecHeaders(t *testing.T, resp *http.Response) {
+	t.Helper()
+	if resp.Header.Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("X-Frame-Options = %q", resp.Header.Get("X-Frame-Options"))
+	}
+	if resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q", resp.Header.Get("X-Content-Type-Options"))
+	}
+	if resp.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q", resp.Header.Get("Referrer-Policy"))
+	}
+	if resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control = %q", resp.Header.Get("Cache-Control"))
+	}
+	csp := resp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "form-action 'self'") {
+		t.Fatalf("CSP = %q", csp)
+	}
+}

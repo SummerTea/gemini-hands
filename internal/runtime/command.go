@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -55,6 +56,16 @@ func (t *Task) snapshot() (status string, output []byte, exitCode int) {
 
 // RunCommand starts a shell command in the workspace.
 func RunCommand(rt *Runtime, session *Session, command string, daemon bool, waitMs int, confirm bool) (string, error) {
+	return RunCommandContext(context.Background(), rt, session, command, daemon, waitMs, confirm)
+}
+
+// RunCommandContext starts a shell command in the workspace and stops waiting if ctx is canceled.
+// When ctx is canceled while waiting, the running process stays tracked as a background task so it
+// can still be listed or killed via manage_task, /web, or KillAll.
+func RunCommandContext(ctx context.Context, rt *Runtime, session *Session, command string, daemon bool, waitMs int, confirm bool) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(command) == "" {
 		return "", toolerr.New("CommandLine is required")
 	}
@@ -113,7 +124,8 @@ func RunCommand(rt *Runtime, session *Session, command string, daemon bool, wait
 	}
 	rt.remember(session, task)
 	go task.wait(rt, session.ID)
-	if waitDone(task, hold) {
+	finished, canceled := waitDoneCtx(ctx, task, hold)
+	if finished {
 		rt.forget(session, task.ID)
 		return task.finishedText(), nil
 	}
@@ -125,6 +137,9 @@ func RunCommand(rt *Runtime, session *Session, command string, daemon bool, wait
 	}
 	task.background = true
 	task.mu.Unlock()
+	if canceled {
+		return "", ctx.Err()
+	}
 	_, output, _ := task.snapshot()
 	return fmt.Sprintf(
 		"Tool is running as a background task with task id: %s\nLog output:\n%s\nCall manage_task with Action \"status\" and TaskId \"%s\" to wait for it.",
@@ -134,6 +149,14 @@ func RunCommand(rt *Runtime, session *Session, command string, daemon bool, wait
 
 // ManageTask lists, waits on, writes to, or kills a background command.
 func ManageTask(rt *Runtime, session *Session, action, taskID string, data *string) (string, error) {
+	return ManageTaskContext(context.Background(), rt, session, action, taskID, data)
+}
+
+// ManageTaskContext lists, waits on, writes to, or kills a background command, respecting ctx cancellation while waiting.
+func ManageTaskContext(ctx context.Context, rt *Runtime, session *Session, action, taskID string, data *string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if action == "list" {
 		rt.mu.Lock()
 		var rows []string
@@ -175,7 +198,11 @@ func ManageTask(rt *Runtime, session *Session, action, taskID string, data *stri
 		}
 		return "Sent input to " + task.ID, nil
 	case "status":
-		if !waitDone(task, rt.HoldMs) {
+		finished, canceled := waitDoneCtx(ctx, task, rt.HoldMs)
+		if canceled {
+			return "", ctx.Err()
+		}
+		if !finished {
 			_, output, _ := task.snapshot()
 			return fmt.Sprintf("%s is still running\n%s", task.ID, tailText(output, 1000)), nil
 		}
@@ -345,17 +372,22 @@ func (t *Task) finishedText() string {
 	return fmt.Sprintf("Command exited with code %d.\n\n%s", code, body)
 }
 
-func waitDone(task *Task, ms int) bool {
+func waitDoneCtx(ctx context.Context, task *Task, ms int) (finished bool, canceled bool) {
 	if task.finished() {
-		return true
+		return true, false
 	}
 	timer := time.NewTimer(time.Duration(ms) * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-task.done:
-		return true
+		return true, false
+	case <-ctx.Done():
+		if task.finished() {
+			return true, false
+		}
+		return false, true
 	case <-timer.C:
-		return task.finished()
+		return task.finished(), false
 	}
 }
 

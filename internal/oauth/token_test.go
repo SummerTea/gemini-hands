@@ -308,3 +308,71 @@ func s256(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
+
+func TestPKCES256OnlySingleUseAndHeaders(t *testing.T) {
+	p := New("owner-password-ok", "https://space.example", "", nil)
+	mux := http.NewServeMux()
+	p.Routes(mux, "https://space.example/mcp")
+	id := registerGemini(t, mux)
+
+	// Reject unsupported code_challenge_method=plain.
+	q := url.Values{}
+	q.Set("client_id", id)
+	q.Set("redirect_uri", redirectURI)
+	q.Set("code_challenge", "verifier-1")
+	q.Set("code_challenge_method", "plain")
+	q.Set("response_type", "code")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/authorize?"+q.Encode(), nil))
+	assertOAuthError(t, rec, http.StatusBadRequest, "invalid_request")
+
+	// Reject redirect_uri not registered for this client (even if host is allowlisted).
+	q.Set("code_challenge_method", "S256")
+	q.Set("code_challenge", s256("verifier-1"))
+	q.Set("redirect_uri", "https://gemini.google.com/other-callback")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/authorize?"+q.Encode(), nil))
+	assertOAuthError(t, rec, http.StatusBadRequest, "invalid_request")
+
+	// Approval page carries security headers and rejects DELETE.
+	approveGet := httptest.NewRecorder()
+	mux.ServeHTTP(approveGet, httptest.NewRequest(http.MethodGet, "/oauth/approve?txn=none", nil))
+	if approveGet.Header().Get("X-Frame-Options") != "DENY" ||
+		approveGet.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		approveGet.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(approveGet.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("approval headers missing: %#v", approveGet.Header())
+	}
+	if strings.Contains(approveGet.Header().Get("Content-Security-Policy"), "form-action") {
+		t.Fatalf("approval page CSP must not block 303 redirect via form-action: %q", approveGet.Header().Get("Content-Security-Policy"))
+	}
+	approveDel := httptest.NewRecorder()
+	mux.ServeHTTP(approveDel, httptest.NewRequest(http.MethodDelete, "/oauth/approve", nil))
+	if approveDel.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("DELETE /oauth/approve status %d, want 405", approveDel.Code)
+	}
+
+	// Plain PKCE downgrade (passing code_challenge as code_verifier) must fail and burn the code.
+	code := approveCode(t, mux, id)
+	downgrade := url.Values{}
+	downgrade.Set("grant_type", "authorization_code")
+	downgrade.Set("code", code)
+	downgrade.Set("code_verifier", s256("verifier-1"))
+	downgrade.Set("client_id", id)
+	downgrade.Set("redirect_uri", redirectURI)
+	rec = postToken(t, mux, downgrade, id, "", false)
+	assertOAuthError(t, rec, http.StatusBadRequest, "invalid_grant")
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("/token missing Cache-Control: no-store: %q", rec.Header().Get("Cache-Control"))
+	}
+	// Retrying the burned code with the real verifier must also fail.
+	retry := postToken(t, mux, tokenBody(code, id), id, "", false)
+	assertOAuthError(t, retry, http.StatusBadRequest, "invalid_grant")
+
+	// Redirect URI mismatch at /token must fail.
+	code2 := approveCode(t, mux, id)
+	badRedir := tokenBody(code2, id)
+	badRedir.Set("redirect_uri", "https://gemini.google.com/other")
+	rec = postToken(t, mux, badRedir, id, "", false)
+	assertOAuthError(t, rec, http.StatusBadRequest, "invalid_grant")
+}

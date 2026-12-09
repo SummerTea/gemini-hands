@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -100,10 +102,12 @@ func ownerAccessToken(t *testing.T, base string) string {
 	if reg.StatusCode != http.StatusCreated || clientID == "" {
 		t.Fatalf("register %d %#v", reg.StatusCode, created)
 	}
+	sum := sha256.Sum256([]byte("verifier-1"))
 	q := url.Values{}
 	q.Set("client_id", clientID)
 	q.Set("redirect_uri", "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp")
-	q.Set("code_challenge", "verifier-1")
+	q.Set("code_challenge", base64.RawURLEncoding.EncodeToString(sum[:]))
+	q.Set("code_challenge_method", "S256")
 	q.Set("response_type", "code")
 	q.Set("state", "st")
 	authReq, err := http.NewRequest(http.MethodGet, base+"/authorize?"+q.Encode(), nil)

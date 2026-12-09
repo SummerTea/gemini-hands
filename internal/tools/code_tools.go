@@ -37,7 +37,7 @@ func MountCode(server *mcp.Server, rt *runtime.Runtime, mgr *codemode.Manager) {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in executeIn) (*mcp.CallToolResult, any, error) {
 		sid := bindSession(rt, req)
 		owner := claimOwner(rt, req)
-		text, err := mgr.Start(rt, sid, in.Code, yieldOf(rt, in.YieldMs), func(session, name string, args map[string]any) (string, error) {
+		text, err := mgr.StartContext(ctx, rt, sid, in.Code, yieldOf(rt, in.YieldMs), func(session, name string, args map[string]any) (string, error) {
 			rt.Session(session, owner)
 			return Dispatch(rt, session, name, args)
 		})
@@ -57,7 +57,7 @@ func MountCode(server *mcp.Server, rt *runtime.Runtime, mgr *codemode.Manager) {
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in pollIn) (*mcp.CallToolResult, any, error) {
 		sid := bindSession(rt, req)
-		text, err := mgr.Poll(sid, in.ID, yieldOf(rt, in.YieldMs))
+		text, err := mgr.PollContext(ctx, sid, in.ID, yieldOf(rt, in.YieldMs))
 		if err != nil {
 			recordCall(rt, sid, "poll_execution", in, "", err)
 			return nil, nil, err

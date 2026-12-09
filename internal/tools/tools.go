@@ -259,7 +259,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp.CallToolResult, any, error) {
 		sid := bindSession(rt, req)
-		text, err := Run(rt, sid, in)
+		text, err := RunContext(ctx, rt, sid, in)
 		if err != nil {
 			recordCall(rt, sid, "run_command", in, "", err)
 			return nil, nil, err
@@ -277,7 +277,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ManageIn) (*mcp.CallToolResult, any, error) {
 		sid := bindSession(rt, req)
-		text, err := Manage(rt, sid, in)
+		text, err := ManageContext(ctx, rt, sid, in)
 		if err != nil {
 			recordCall(rt, sid, "manage_task", in, "", err)
 			return nil, nil, err
@@ -440,17 +440,27 @@ func Find(rt *runtime.Runtime, in FindIn) (string, error) {
 
 // Run runs a shell command in the workspace.
 func Run(rt *runtime.Runtime, sessionID string, in RunIn) (string, error) {
+	return RunContext(context.Background(), rt, sessionID, in)
+}
+
+// RunContext runs a shell command in the workspace and respects ctx cancellation while waiting.
+func RunContext(ctx context.Context, rt *runtime.Runtime, sessionID string, in RunIn) (string, error) {
 	_ = in.ToolSummary
-	return runtime.RunCommand(rt, rt.Session(sessionID), in.CommandLine, in.IsDaemon, in.WaitMsBeforeAsync, in.Confirm)
+	return runtime.RunCommandContext(ctx, rt, rt.Session(sessionID), in.CommandLine, in.IsDaemon, in.WaitMsBeforeAsync, in.Confirm)
 }
 
 // Manage lists or controls a background command.
 func Manage(rt *runtime.Runtime, sessionID string, in ManageIn) (string, error) {
+	return ManageContext(context.Background(), rt, sessionID, in)
+}
+
+// ManageContext lists or controls a background command and respects ctx cancellation while waiting.
+func ManageContext(ctx context.Context, rt *runtime.Runtime, sessionID string, in ManageIn) (string, error) {
 	taskID := ""
 	if in.TaskID != nil {
 		taskID = *in.TaskID
 	}
-	return runtime.ManageTask(rt, rt.Session(sessionID), in.Action, taskID, in.Input)
+	return runtime.ManageTaskContext(ctx, rt, rt.Session(sessionID), in.Action, taskID, in.Input)
 }
 
 func allowed(rt *runtime.Runtime, raw string) (string, error) {
