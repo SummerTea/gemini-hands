@@ -25,17 +25,19 @@ import (
 type Invoke func(sessionID, name string, args map[string]any) (string, error)
 
 const (
-	maxCalls          = 64
-	maxRunning        = 6
-	maxSeconds        = 120
-	maxDoneExecutions = 32
-	maxLogs           = 200
-	maxLogChars       = 2000
-	maxLogTotalBytes  = 8 * 1024
-	maxResultBytes    = 24 * 1024
-	maxErrorBytes     = 4 * 1024
-	maxStderrBytes    = 4096
-	workerFlag        = "--gemini-hands-code-worker"
+	maxCalls           = 64
+	maxMemOps          = 256
+	maxConcurrentCalls = 8
+	maxRunning         = 6
+	maxSeconds         = 120
+	maxDoneExecutions  = 32
+	maxLogs            = 200
+	maxLogChars        = 2000
+	maxLogTotalBytes   = 8 * 1024
+	maxResultBytes     = 24 * 1024
+	maxErrorBytes      = 4 * 1024
+	maxStderrBytes     = 4096
+	workerFlag         = "--gemini-hands-code-worker"
 )
 
 // WorkerFlag is the argv switch for the isolated worker process.
@@ -62,8 +64,8 @@ func NewManager() *Manager {
 }
 
 type execution struct {
-	id, session string
-	seq         uint64
+	id, session, scope string
+	seq                uint64
 
 	mu            sync.Mutex
 	status        string
@@ -73,6 +75,7 @@ type execution struct {
 	logBytes      int
 	logsTruncated bool
 	calls         int
+	memOps        int
 	done          chan struct{}
 	cmd           *exec.Cmd
 	once          sync.Once
@@ -91,6 +94,7 @@ func (m *Manager) StartContext(ctx context.Context, rt *runtime.Runtime, session
 	if strings.TrimSpace(code) == "" {
 		return "", toolerr.New("execute requires code")
 	}
+	scope := scopeFor(rt, sessionID)
 	m.mu.Lock()
 	m.pruneFinishedLocked()
 	running := 0
@@ -109,7 +113,7 @@ func (m *Manager) StartContext(ctx context.Context, rt *runtime.Runtime, session
 	id := newID()
 	if err := Validate(code); err != nil {
 		m.seq++
-		m.items[id] = &execution{id: id, session: sessionID, seq: m.seq, status: "failed", errText: err.Error(), done: closed()}
+		m.items[id] = &execution{id: id, session: sessionID, scope: scope, seq: m.seq, status: "failed", errText: err.Error(), done: closed()}
 		m.mu.Unlock()
 		return snapshot(id, "failed", false, nil, err.Error(), nil, false), nil
 	}
@@ -153,6 +157,7 @@ func (m *Manager) StartContext(ctx context.Context, rt *runtime.Runtime, session
 	item := &execution{
 		id:      id,
 		session: sessionID,
+		scope:   scope,
 		seq:     m.seq,
 		status:  "running",
 		done:    make(chan struct{}),
@@ -170,7 +175,7 @@ func (m *Manager) StartContext(ctx context.Context, rt *runtime.Runtime, session
 		toolTimeoutMs = rt.HoldMs + 15_000
 	}
 	skipConfirm := rt != nil && (rt.SandboxActive() || rt.Yolo())
-	go m.pump(item, code, timeout, toolTimeoutMs, skipConfirm, stdin, stdout, stderrBuf, invoke)
+	go m.pump(rt, item, code, timeout, toolTimeoutMs, skipConfirm, stdin, stdout, stderrBuf, invoke)
 	return waitSnapCtx(ctx, item, yieldMs)
 }
 
@@ -181,10 +186,15 @@ func (m *Manager) Poll(sessionID, id string, yieldMs int) (string, error) {
 
 // PollContext waits on an execution that belongs to the session, respecting ctx cancellation.
 func (m *Manager) PollContext(ctx context.Context, sessionID, id string, yieldMs int) (string, error) {
+	return m.PollContextFor(ctx, nil, sessionID, id, yieldMs)
+}
+
+// PollContextFor waits on an execution that belongs to sessionID or its OAuth claim scope.
+func (m *Manager) PollContextFor(ctx context.Context, rt *runtime.Runtime, sessionID, id string, yieldMs int) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	item, err := m.get(sessionID, id)
+	item, err := m.getFor(rt, sessionID, id)
 	if err != nil {
 		return "", err
 	}
@@ -193,7 +203,12 @@ func (m *Manager) PollContext(ctx context.Context, sessionID, id string, yieldMs
 
 // Cancel kills a running execution.
 func (m *Manager) Cancel(sessionID, id string) (string, error) {
-	item, err := m.get(sessionID, id)
+	return m.CancelFor(nil, sessionID, id)
+}
+
+// CancelFor kills a running execution belonging to sessionID or its OAuth claim scope.
+func (m *Manager) CancelFor(rt *runtime.Runtime, sessionID, id string) (string, error) {
+	item, err := m.getFor(rt, sessionID, id)
 	if err != nil {
 		return "", err
 	}
@@ -249,11 +264,26 @@ func (m *Manager) CloseAll() int {
 	return killed
 }
 
+func scopeFor(rt *runtime.Runtime, sessionID string) string {
+	if rt != nil {
+		return rt.SessionScope(sessionID)
+	}
+	if sessionID == "" {
+		sessionID = "stateless"
+	}
+	return "session:" + sessionID
+}
+
 func (m *Manager) get(sessionID, id string) (*execution, error) {
+	return m.getFor(nil, sessionID, id)
+}
+
+func (m *Manager) getFor(rt *runtime.Runtime, sessionID, id string) (*execution, error) {
+	scope := scopeFor(rt, sessionID)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	item := m.items[id]
-	if item == nil || item.session != sessionID {
+	if item == nil || (item.session != sessionID && (item.scope == "" || item.scope != scope)) {
 		return nil, toolerr.Newf("unknown execution %s", id)
 	}
 	return item, nil
@@ -287,6 +317,7 @@ func (m *Manager) pruneFinishedLocked() {
 }
 
 func (m *Manager) pump(
+	rt *runtime.Runtime,
 	item *execution,
 	code string,
 	timeout time.Duration,
@@ -300,13 +331,43 @@ func (m *Manager) pump(
 	var waitOnce sync.Once
 	waitCmd := func() {
 		waitOnce.Do(func() {
-			if item.cmd != nil {
-				_ = item.cmd.Wait()
+			item.mu.Lock()
+			cmd := item.cmd
+			item.mu.Unlock()
+			if cmd != nil {
+				_ = cmd.Wait()
+				item.mu.Lock()
+				item.cmd = nil
+				item.mu.Unlock()
 			}
 		})
 	}
+	var (
+		encMu       sync.Mutex
+		stdinClosed bool
+		enc         = json.NewEncoder(stdin)
+	)
+	writeMsg := func(payload map[string]any) {
+		encMu.Lock()
+		defer encMu.Unlock()
+		if stdinClosed {
+			return
+		}
+		_ = enc.Encode(payload)
+	}
+	closeStdin := func() {
+		encMu.Lock()
+		if !stdinClosed {
+			stdinClosed = true
+			_ = stdin.Close()
+		}
+		encMu.Unlock()
+	}
+
+	pumpCtx, pumpCancel := context.WithCancel(context.Background())
 	defer func() {
-		_ = stdin.Close()
+		pumpCancel()
+		closeStdin()
 		item.mu.Lock()
 		stillRunning := item.status == "running"
 		cmd := item.cmd
@@ -325,6 +386,7 @@ func (m *Manager) pump(
 			item.errText = fmt.Sprintf("execution timed out after %gs", timeout.Seconds())
 			cmd := item.cmd
 			item.mu.Unlock()
+			pumpCancel()
 			killWorker(cmd)
 			return
 		}
@@ -332,8 +394,8 @@ func (m *Manager) pump(
 	})
 	defer timer.Stop()
 
-	enc := json.NewEncoder(stdin)
-	_ = enc.Encode(map[string]any{"type": "run", "code": code, "tool_timeout_ms": toolTimeoutMs})
+	writeMsg(map[string]any{"type": "run", "code": code, "tool_timeout_ms": toolTimeoutMs})
+	sem := make(chan struct{}, maxConcurrentCalls)
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 10*1024*1024)
 	for sc.Scan() {
@@ -365,20 +427,38 @@ func (m *Manager) pump(
 			}
 			item.mu.Unlock()
 		case "call":
-			reply := invokeTool(item, fmt.Sprint(msg["name"]), msg["args"], skipConfirm, invoke)
-			reply["id"] = msg["id"]
-			_ = enc.Encode(reply)
-			if fatal, _ := reply["fatal"].(bool); fatal {
-				item.mu.Lock()
-				if item.status == "running" {
-					item.status = "failed"
-					item.errText = fmt.Sprint(reply["text"])
+			callID := msg["id"]
+			callName := strField(msg, "name")
+			callArgs := msg["args"]
+			go func() {
+				select {
+				case sem <- struct{}{}:
+				case <-pumpCtx.Done():
+					return
 				}
-				cmd := item.cmd
-				item.mu.Unlock()
-				killWorker(cmd)
-				return
-			}
+				defer func() { <-sem }()
+				reply := invokeTool(item, callName, callArgs, skipConfirm, invoke)
+				reply["id"] = callID
+				writeMsg(reply)
+				if fatal, _ := reply["fatal"].(bool); fatal {
+					var cmd *exec.Cmd
+					item.mu.Lock()
+					if item.status == "running" {
+						item.status = "failed"
+						item.errText = strField(reply, "text")
+						cmd = item.cmd
+					}
+					item.mu.Unlock()
+					pumpCancel()
+					if cmd != nil {
+						killWorker(cmd)
+					}
+				}
+			}()
+		case "mem":
+			reply := handleMemOp(rt, item, strField(msg, "op"), strField(msg, "key"), strField(msg, "value"))
+			reply["id"] = msg["id"]
+			writeMsg(reply)
 		case "done":
 			item.mu.Lock()
 			item.result = msg["result"]
@@ -397,6 +477,7 @@ func (m *Manager) pump(
 			return
 		}
 	}
+	scanErr := sc.Err()
 
 	waitCmd()
 	item.mu.Lock()
@@ -405,11 +486,24 @@ func (m *Manager) pump(
 		detail := strings.TrimSpace(stderrBuf.String())
 		if detail != "" {
 			item.errText = detail
+		} else if scanErr != nil {
+			item.errText = scanErr.Error()
 		} else {
 			item.errText = "execute worker exited unexpectedly"
 		}
 	}
 	item.mu.Unlock()
+}
+
+func strField(m map[string]any, key string) string {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
 }
 
 func invokeTool(item *execution, name string, args any, skipConfirm bool, invoke Invoke) map[string]any {
@@ -423,6 +517,10 @@ func invokeTool(item *execution, name string, args any, skipConfirm bool, invoke
 		}
 	}
 	item.mu.Lock()
+	if item.status != "running" {
+		item.mu.Unlock()
+		return map[string]any{"text": "execution is no longer running", "isError": true}
+	}
 	item.calls++
 	calls := item.calls
 	session := item.session
@@ -435,6 +533,52 @@ func invokeTool(item *execution, name string, args any, skipConfirm bool, invoke
 		return map[string]any{"text": err.Error(), "isError": true}
 	}
 	return map[string]any{"text": text, "isError": false}
+}
+
+func handleMemOp(rt *runtime.Runtime, item *execution, op, key, rawJSON string) map[string]any {
+	if rt == nil {
+		return map[string]any{"error": "session memory unavailable"}
+	}
+	item.mu.Lock()
+	item.memOps++
+	ops := item.memOps
+	session := item.session
+	item.mu.Unlock()
+	if ops > maxMemOps {
+		return map[string]any{"error": fmt.Sprintf("script exceeded %d memory operations", maxMemOps)}
+	}
+	switch op {
+	case "set":
+		if _, err := rt.MemorySet(session, key, json.RawMessage(rawJSON)); err != nil {
+			return map[string]any{"error": err.Error()}
+		}
+		return map[string]any{"found": true}
+	case "get":
+		raw, ok := rt.MemoryGet(session, key)
+		if !ok {
+			return map[string]any{"found": false}
+		}
+		return map[string]any{"found": true, "value": string(raw)}
+	case "has":
+		_, ok := rt.MemoryGet(session, key)
+		return map[string]any{"found": ok}
+	case "delete":
+		ok := rt.MemoryDelete(session, key)
+		return map[string]any{"found": ok}
+	case "keys":
+		metas := rt.MemoryList(session)
+		keys := make([]string, len(metas))
+		for i, meta := range metas {
+			keys[i] = meta.Key
+		}
+		b, _ := json.Marshal(keys)
+		return map[string]any{"found": true, "value": string(b)}
+	case "clear":
+		n := rt.MemoryClear(session)
+		return map[string]any{"found": true, "value": fmt.Sprintf("%d", n)}
+	default:
+		return map[string]any{"error": fmt.Sprintf("unknown memory op %q", op)}
+	}
 }
 
 func waitSnap(item *execution, yieldMs int) string {

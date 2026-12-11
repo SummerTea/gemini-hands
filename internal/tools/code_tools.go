@@ -28,10 +28,10 @@ type cancelIn struct {
 func MountCode(server *mcp.Server, rt *runtime.Runtime, mgr *codemode.Manager) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "execute",
-		Description: "Run an isolated async Python-subset snippet that awaits this MCP's tools.* to batch many local project workspace operations in one call.",
+		Description: "Run an isolated async Python-subset snippet that awaits this MCP's tools.* to batch or fan out many local project workspace operations in one call. Supports await gather([...]) for parallel tool calls and mem.set/mem.get/mem.keys/mem.delete/mem.clear for session-scoped server-side scratchpad storage.",
 		Annotations: toolWriteHints(rt, "Execute Code Mode Script", false, true),
 		InputSchema: schema([]string{"code"},
-			prop{"code", "string", "Async Python-subset body. Each await tools.* call returns {'text': str, 'isError': bool}; e.g. res = await tools.read_file({'Path': '/abs'}); return res['text']."},
+			prop{"code", "string", "Async Python-subset body. Each await tools.* call returns {'text': str, 'isError': bool}. Use await gather([...]) to run multiple tools.* calls concurrently and mem.set(key, val) / mem.get(key, default) to keep large intermediate data server-side."},
 			prop{"yield_time_ms", "integer", "How long to wait before returning an execution_id."},
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in executeIn) (*mcp.CallToolResult, any, error) {
@@ -57,7 +57,7 @@ func MountCode(server *mcp.Server, rt *runtime.Runtime, mgr *codemode.Manager) {
 		),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in pollIn) (*mcp.CallToolResult, any, error) {
 		sid := bindSession(rt, req)
-		text, err := mgr.PollContext(ctx, sid, in.ID, yieldOf(rt, in.YieldMs))
+		text, err := mgr.PollContextFor(ctx, rt, sid, in.ID, yieldOf(rt, in.YieldMs))
 		if err != nil {
 			recordCall(rt, sid, "poll_execution", in, "", err)
 			return nil, nil, err
@@ -71,7 +71,7 @@ func MountCode(server *mcp.Server, rt *runtime.Runtime, mgr *codemode.Manager) {
 		InputSchema: schema([]string{"execution_id"}, prop{"execution_id", "string", "execution_id from execute."}),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in cancelIn) (*mcp.CallToolResult, any, error) {
 		sid := bindSession(rt, req)
-		text, err := mgr.Cancel(sid, in.ID)
+		text, err := mgr.CancelFor(rt, sid, in.ID)
 		if err != nil {
 			recordCall(rt, sid, "cancel_execution", in, "", err)
 			return nil, nil, err

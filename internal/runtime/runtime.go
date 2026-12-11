@@ -20,6 +20,8 @@ type Runtime struct {
 
 	mu               sync.Mutex
 	sessions         map[string]*Session
+	memories         map[string]map[string]MemoryEntry
+	plans            map[string]*Plan
 	locks            map[string]*pathLock
 	requireWeb       bool
 	approvalURL      string
@@ -66,6 +68,8 @@ func New(holdMs int, workspace string) *Runtime {
 		HoldMs:         holdMs,
 		Workspace:      workspace,
 		sessions:       make(map[string]*Session),
+		memories:       make(map[string]map[string]MemoryEntry),
+		plans:          make(map[string]*Plan),
 		locks:          make(map[string]*pathLock),
 		yolo:           os.Getenv("GEMINI_HANDS_YOLO") == "1",
 		sandboxEnabled: sandboxAvailable(),
@@ -252,13 +256,47 @@ func (s *Session) ClaimOwner() string {
 	return "session:" + s.ID
 }
 
+// SessionScope returns the state/claim scope key for sessionID ("client:<id>"
+// for OAuth sessions, or "session:<id>" for local, stdio, and static-bearer sessions).
+func (rt *Runtime) SessionScope(sessionID string) string {
+	if rt == nil {
+		if sessionID == "" {
+			sessionID = "stateless"
+		}
+		return "session:" + sessionID
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	scope, _ := rt.scopeKeyLocked(sessionID)
+	return scope
+}
+
 func (rt *Runtime) dropIdle(now time.Time, keep string) {
+	dropped := false
 	for id, session := range rt.sessions {
 		if id == keep || session.busy() {
 			continue
 		}
 		if now.Sub(session.lastSeen) > sessionIdle {
 			delete(rt.sessions, id)
+			dropped = true
+		}
+	}
+	if !dropped {
+		return
+	}
+	activeOwners := make(map[string]struct{}, len(rt.sessions))
+	for _, s := range rt.sessions {
+		activeOwners[s.ClaimOwner()] = struct{}{}
+	}
+	for owner := range rt.memories {
+		if _, ok := activeOwners[owner]; !ok {
+			delete(rt.memories, owner)
+		}
+	}
+	for owner := range rt.plans {
+		if _, ok := activeOwners[owner]; !ok {
+			delete(rt.plans, owner)
 		}
 	}
 }

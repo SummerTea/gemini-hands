@@ -36,27 +36,28 @@ const (
 )
 
 type value struct {
-	k       vkind
-	b       bool
-	i       int64
-	f       float64
-	s       string
-	list    []*value
-	dict    *dictObj
-	set     *setObj
-	fn      *userFunc
-	builtin func(args []*value, kw map[string]*value) (*value, error)
-	method  func(args []*value, kw map[string]*value) (*value, error)
-	rng     rangeObj
-	sl      *sliceObj
-	iter    func() (*value, bool, error)
-	coro    func() (*value, error)
-	attr    func(name string) (*value, error)
-	exc     *pyExc
-	groups  []string
-	spans   [][2]int
-	frozen  bool
-	typeTag string
+	k        vkind
+	b        bool
+	i        int64
+	f        float64
+	s        string
+	list     []*value
+	dict     *dictObj
+	set      *setObj
+	fn       *userFunc
+	builtin  func(args []*value, kw map[string]*value) (*value, error)
+	method   func(args []*value, kw map[string]*value) (*value, error)
+	rng      rangeObj
+	sl       *sliceObj
+	iter     func() (*value, bool, error)
+	coro     func() (*value, error)
+	coroSafe bool
+	attr     func(name string) (*value, error)
+	exc      *pyExc
+	groups   []string
+	spans    [][2]int
+	frozen   bool
+	typeTag  string
 }
 
 type dictObj struct{ pairs []pair }
@@ -635,7 +636,7 @@ func writeJSON(b *strings.Builder, v *value) error {
 		if math.IsNaN(v.f) || math.IsInf(v.f, 0) {
 			return py("ValueError", "Out of range float values are not JSON compliant")
 		}
-		b.WriteString(strconv.FormatFloat(v.f, 'g', -1, 64))
+		b.WriteString(formatFloat(v.f))
 	case vStr:
 		b.WriteString(jsonQuote(v.s))
 	case vList, vTuple:
@@ -786,7 +787,7 @@ func fromGo(v any) *value {
 	case int64:
 		return intVal(t)
 	case float64:
-		if !math.IsInf(t, 0) && t == math.Trunc(t) && t <= math.MaxInt64 && t >= math.MinInt64 {
+		if !math.IsInf(t, 0) && t == math.Trunc(t) && t < 9223372036854775808.0 && t >= -9223372036854775808.0 {
 			return intVal(int64(t))
 		}
 		return floatVal(t)

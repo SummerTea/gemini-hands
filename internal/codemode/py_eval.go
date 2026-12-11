@@ -41,6 +41,7 @@ func (e *env) set(name string, v *value) {
 
 type host struct {
 	call func(name string, args map[string]any) (map[string]any, error)
+	mem  func(op, key, rawJSON string) (string, bool, error)
 	log  func(string)
 }
 

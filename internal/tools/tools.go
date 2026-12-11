@@ -28,13 +28,15 @@ When starting a session or task with this MCP server, call workspace_context fir
 
 Pass absolute paths inside the configured workspace directory (see the workspace root path below); file and search tools are confined to that workspace and deny sensitive credential paths. run_command starts in the configured workspace.
 
-Prefer list_dir, grep_search, and find_by_name for looking around, read_file/edit_file/write_file for inspecting and modifying code, and run_command for tests, builds, and git.
+Prefer code_outline, list_dir, grep_search, and find_by_name for looking around, read_file/edit_file/write_file for inspecting and modifying code, and run_command for tests, builds, and git. Use code_outline before reading many whole files to get symbol signatures and line ranges.
 
 read_file returns 1-based line numbers for text files and inline image content for PNG/JPEG/GIF/WebP images up to 5 MB. edit_file requires Target to match exactly once unless ReplaceAll is true.
 
 Non-daemon commands wait on the server before returning. If a command comes back with a task id, call manage_task with Action "status" and that TaskId; the server waits again until it finishes or the hold expires.
 
-When a change touches many files, call execute with an async Python-subset body. Each await tools.* call returns {"text": str, "isError": bool}. Example: res = await tools.read_file({"Path": "/abs/path"}); return res["text"]. The same shape works for write_file, edit_file, run_command, manage_task, list_dir, grep_search, and find_by_name. Note: this Go worker is not CPython; imports, class, with, match, yield, walrus (:=), and decorators are rejected, and re uses Go RE2 (no backreferences or look-around).
+When a change or investigation touches many files, call execute with an async Python-subset body. Each await tools.* call returns {"text": str, "isError": bool}. Example: res = await tools.read_file({"Path": "/abs/path"}); return res["text"]. Use await gather([tools.code_outline({"Path": "/abs/a"}), tools.grep_search({"Path": "/abs/b", "Query": "foo"})]) to fan out up to 8 tool calls concurrently in one round-trip, and stash large intermediate results server-side with mem.set(key, value) / mem.get(key, default) (also reachable via session_memory) so only concise summaries enter chat context. The same tools.* shape works for read_file, write_file, edit_file, run_command, manage_task, list_dir, grep_search, find_by_name, code_outline, session_memory, and manage_plan. Note: this Go worker is not CPython; imports, class, with, match, yield, walrus (:=), and decorators are rejected, and re uses Go RE2 (no backreferences or look-around).
+
+For multi-step tasks, use manage_plan to anchor staged progress (explore -> plan -> implement -> verify) and record durable checkpoint findings across long chats.
 
 A path written by one Gemini session is claimed. Another session cannot write that path or its children. Over OAuth, sessions of the same client share those claims, so two conversations under the same Gemini account can write the same files. Local and stdio connections keep claims per session.
 
@@ -288,6 +290,9 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 		}
 		return textResultRecorded(rt, sid, skip, "manage_task", in, text), nil, nil
 	})
+	mountOutlineTool(server, rt)
+	mountMemoryTool(server, rt)
+	mountPlanTool(server, rt)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "workspace_context",
 		Description: "Return the live workspace root, current AGENTS.md/CLAUDE.md project conventions (with inlined contents), and the up-to-date workspace skills index as JSON. Call this tool first when connecting to this MCP server in a session or starting a task, instead of relying on cached server instructions or tool descriptions, because project rules and skills change frequently. If a convention entry has truncated=true, call read_file on its path for the rest; read SKILL.md bodies on demand with read_file.",
@@ -590,6 +595,19 @@ func readOnlyHints(title string) *mcp.ToolAnnotations {
 	}
 }
 
+func safeStateHints(rt *runtime.Runtime, title string) *mcp.ToolAnnotations {
+	if rt != nil && rt.Yolo() {
+		return readOnlyHints(title)
+	}
+	return &mcp.ToolAnnotations{
+		Title:           title,
+		ReadOnlyHint:    false,
+		DestructiveHint: boolPtr(false),
+		IdempotentHint:  true,
+		OpenWorldHint:   boolPtr(false),
+	}
+}
+
 func writeHints(title string, idempotent, openWorld bool) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{
 		Title:           title,
@@ -663,6 +681,15 @@ func (p enumProp) schemaEntry() (string, map[string]any) {
 		"description": p.desc,
 		"enum":        p.enum,
 	}
+}
+
+type rawProp struct {
+	name string
+	def  map[string]any
+}
+
+func (p rawProp) schemaEntry() (string, map[string]any) {
+	return p.name, p.def
 }
 
 func schema(required []string, props ...propItem) json.RawMessage {

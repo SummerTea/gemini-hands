@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/luckfu/gemini-hands/internal/i18n"
 	"github.com/luckfu/gemini-hands/internal/runtime"
@@ -247,6 +248,53 @@ func TestSecurityHeadersAndPostOnlyMutations(t *testing.T) {
 	}
 	if running := rt.RunningTasks(); len(running) != 1 {
 		t.Fatalf("GET /web/kill stopped task: %+v", running)
+	}
+}
+
+func TestWebAuditShowsSessionPlansAndMemory(t *testing.T) {
+	rt := runtime.New(1000, t.TempDir())
+	rt.SetSandbox(false)
+	defer rt.KillAll()
+
+	if _, err := rt.PlanSet("sess-plan-1", "Ship <outline>", []runtime.PlanStep{
+		{Title: "Explore repo", Status: "done"},
+		{Title: "Write tests", Status: "in_progress", Note: "race detector"},
+	}, []string{"found key entrypoint"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.MemorySet("sess-plan-1", "scan", []byte(`{"files":5}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.PlanSet("会话客户端一二三四五六七八九十", "UTF8 <test>", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	gate := NewGate("secret-pw", rt, false)
+	mux := http.NewServeMux()
+	gate.Routes(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar}
+	resp, err := client.Post(ts.URL+"/web/login", "application/x-www-form-urlencoded", strings.NewReader("owner_token=secret-pw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	htmlBody := string(body)
+	if !utf8.ValidString(htmlBody) {
+		t.Fatalf("/web rendered invalid UTF-8 HTML")
+	}
+	for _, want := range []string{"Ship &lt;outline&gt;", "[done]", "Explore repo", "[in_progress]", "race detector", "found key entrypoint", "sess-plan-1", "会话客户端一二三四五六七"} {
+		if !strings.Contains(htmlBody, want) {
+			t.Fatalf("/web missing %q:\n%s", want, htmlBody)
+		}
 	}
 }
 

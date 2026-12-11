@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/luckfu/gemini-hands/internal/auth"
 	"github.com/luckfu/gemini-hands/internal/i18n"
@@ -126,10 +127,7 @@ func (g *Gate) page(w http.ResponseWriter, r *http.Request) {
 		if call.IsError {
 			mark = i18n.T("web.error", nil)
 		}
-		sid := call.SessionID
-		if len(sid) > 12 {
-			sid = sid[:12]
-		}
+		sid := shortID(call.SessionID, 12)
 		rows.WriteString("<tr><td>" + html.EscapeString(call.At) + "</td><td>" + html.EscapeString(sid) + "</td><td>" +
 			html.EscapeString(call.Tool) + "</td><td><pre>" + html.EscapeString(call.Args) + "</pre></td><td>" +
 			html.EscapeString(mark) + "</td><td><pre>" + html.EscapeString(call.Output) + "</pre></td></tr>")
@@ -139,10 +137,7 @@ func (g *Gate) page(w http.ResponseWriter, r *http.Request) {
 	}
 	var approvals strings.Builder
 	for _, item := range g.rt.PendingApprovals() {
-		sid := item.SessionID
-		if len(sid) > 12 {
-			sid = sid[:12]
-		}
+		sid := shortID(item.SessionID, 12)
 		approvals.WriteString("<div style='margin:8px 0;padding:8px;border:1px solid #d99;background:#fff8f8'><strong>" + html.EscapeString(item.ID) + "</strong> (" + html.EscapeString(sid) + ") — " +
 			html.EscapeString(item.Reason) + "<pre style='margin:6px 0'>" + html.EscapeString(item.Command) + "</pre>" +
 			"<form method='post' action='/web/approve' style='display:inline;margin-right:8px'><input type='hidden' name='approval_id' value='" + html.EscapeString(item.ID) +
@@ -163,12 +158,55 @@ func (g *Gate) page(w http.ResponseWriter, r *http.Request) {
 	if kills.Len() > 0 {
 		running = kills.String()
 	}
+	var plansHTML strings.Builder
+	for _, plan := range g.rt.ActivePlans() {
+		sid := shortID(plan.SessionID, 12)
+		plansHTML.WriteString("<div style='margin:8px 0;padding:8px;border:1px solid #cdd;background:#f8fbfc'><strong>" +
+			html.EscapeString(sid) + "</strong>")
+		if plan.Goal != "" {
+			plansHTML.WriteString(" — " + html.EscapeString(plan.Goal))
+		}
+		plansHTML.WriteString(" <small>(" + html.EscapeString(plan.UpdatedAt) + ")</small>")
+		if len(plan.Steps) > 0 {
+			plansHTML.WriteString("<ol style='margin:6px 0 4px 20px'>")
+			for _, step := range plan.Steps {
+				plansHTML.WriteString("<li><code>[" + html.EscapeString(step.Status) + "]</code> " + html.EscapeString(step.Title))
+				if step.Note != "" {
+					plansHTML.WriteString(" — <small>" + html.EscapeString(step.Note) + "</small>")
+				}
+				plansHTML.WriteString("</li>")
+			}
+			plansHTML.WriteString("</ol>")
+		}
+		if len(plan.Findings) > 0 {
+			plansHTML.WriteString("<div style='margin-top:4px'><em>" + html.EscapeString(i18n.T("web.findings", nil)) + ":</em><ul style='margin:2px 0 0 20px'>")
+			for _, f := range plan.Findings {
+				plansHTML.WriteString("<li>" + html.EscapeString(f) + "</li>")
+			}
+			plansHTML.WriteString("</ul></div>")
+		}
+		plansHTML.WriteString("</div>")
+	}
+	plansSection := ""
+	if plansHTML.Len() > 0 {
+		plansSection = "<h2>" + html.EscapeString(i18n.T("web.plans", nil)) + "</h2>" + plansHTML.String()
+	}
+	var memHTML strings.Builder
+	for _, ms := range g.rt.ActiveMemorySummaries() {
+		sid := shortID(ms.SessionID, 12)
+		memHTML.WriteString("<li><strong>" + html.EscapeString(sid) + "</strong>: " +
+			html.EscapeString(i18n.T("web.memory_summary", map[string]any{"keys": ms.Keys, "bytes": ms.TotalBytes, "at": ms.UpdatedAt})) + "</li>")
+	}
+	memSection := ""
+	if memHTML.Len() > 0 {
+		memSection = "<h2>" + html.EscapeString(i18n.T("web.memory", nil)) + "</h2><ul style='margin:4px 0 12px 20px'>" + memHTML.String() + "</ul>"
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte("<!doctype html><meta charset=utf-8><title>Gemini Hands</title>" +
 		"<style>body{font:14px sans-serif;margin:24px}table{border-collapse:collapse;width:100%}" +
 		"td,th{border-bottom:1px solid #ddd;text-align:left;vertical-align:top;padding:6px}" +
 		"pre{white-space:pre-wrap;margin:0;word-break:break-word}</style>" +
-		"<h1>" + html.EscapeString(i18n.T("web.title", nil)) + "</h1>" + pending + running +
+		"<h1>" + html.EscapeString(i18n.T("web.title", nil)) + "</h1>" + pending + running + plansSection + memSection +
 		"<table><tr><th>" + html.EscapeString(i18n.T("web.time", nil)) + "</th><th>" + html.EscapeString(i18n.T("web.session", nil)) +
 		"</th><th>" + html.EscapeString(i18n.T("web.tool", nil)) + "</th><th>" + html.EscapeString(i18n.T("web.args", nil)) +
 		"</th><th>" + html.EscapeString(i18n.T("web.result", nil)) + "</th><th>" + html.EscapeString(i18n.T("web.output", nil)) +
@@ -286,6 +324,13 @@ func (g *Gate) pruneFailures(key string) {
 			break
 		}
 	}
+}
+
+func shortID(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	return string([]rune(s)[:maxRunes])
 }
 
 func clientKey(r *http.Request) string {

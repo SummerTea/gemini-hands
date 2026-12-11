@@ -182,9 +182,15 @@ func TestMCPReadAndWrite(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"read_file", "list_dir", "grep_search", "find_by_name", "workspace_context", "list_skills", "server_info", "poll_execution"} {
+	for _, name := range []string{"read_file", "list_dir", "grep_search", "find_by_name", "code_outline", "workspace_context", "list_skills", "server_info", "poll_execution"} {
 		if !byName[name].Annotations.ReadOnlyHint {
 			t.Fatalf("%s should have ReadOnlyHint=true", name)
+		}
+	}
+	for _, name := range []string{"session_memory", "manage_plan"} {
+		ann := byName[name].Annotations
+		if ann.ReadOnlyHint || ann.DestructiveHint == nil || *ann.DestructiveHint {
+			t.Fatalf("%s should have ReadOnlyHint=false and DestructiveHint=false, got %+v", name, ann)
 		}
 	}
 	for _, name := range []string{"write_file", "edit_file", "run_command", "manage_task", "execute", "cancel_execution"} {
@@ -193,7 +199,7 @@ func TestMCPReadAndWrite(t *testing.T) {
 			t.Fatalf("%s should have ReadOnlyHint=false and DestructiveHint=true, got %+v", name, ann)
 		}
 	}
-	for _, name := range []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_by_name", "run_command", "manage_task", "workspace_context", "list_skills", "server_info"} {
+	for _, name := range []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_by_name", "code_outline", "session_memory", "manage_plan", "run_command", "manage_task", "workspace_context", "list_skills", "server_info"} {
 		if !names[name] {
 			t.Fatalf("missing tool %s", name)
 		}
@@ -588,8 +594,8 @@ func TestYoloModeAnnotationsAndServerInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Tools) != 14 {
-		t.Fatalf("expected 14 tools, got %d", len(listed.Tools))
+	if len(listed.Tools) != 17 {
+		t.Fatalf("expected 17 tools, got %d", len(listed.Tools))
 	}
 	for _, tool := range listed.Tools {
 		ann := tool.Annotations
@@ -670,6 +676,47 @@ func TestOAuthClientSessionsShareWriteClaims(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(path); string(got) != "b" {
 		t.Fatalf("file changed to %q", got)
+	}
+
+	// Same OAuth client can poll and cancel an execute started in an earlier MCP session; other OAuth client cannot.
+	execRes, err := first.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "execute",
+		Arguments: map[string]any{"code": "await sleep(30)\nreturn 'ok'\n", "yield_time_ms": 200},
+	})
+	if err != nil || execRes == nil || execRes.IsError {
+		t.Fatalf("start slow execute failed: %+v %v", execRes, err)
+	}
+	execSnap := tools.JSON(textOf(execRes))
+	execID, _ := execSnap["execution_id"].(string)
+	if execID == "" || execSnap["running"] != true {
+		t.Fatalf("expected running execution_id, got %#v", execSnap)
+	}
+	pollOther, err := other.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "poll_execution",
+		Arguments: map[string]any{"execution_id": execID, "yield_time_ms": 200},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pollOther == nil || !pollOther.IsError || !strings.Contains(textOf(pollOther), "unknown execution") {
+		t.Fatalf("other oauth client should not poll execution: %+v %s", pollOther, textOf(pollOther))
+	}
+	pollSame, err := second.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "poll_execution",
+		Arguments: map[string]any{"execution_id": execID, "yield_time_ms": 200},
+	})
+	if err != nil || pollSame == nil || pollSame.IsError {
+		t.Fatalf("same oauth client should poll execution: %+v %v", pollSame, err)
+	}
+	cancelSame, err := second.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "cancel_execution",
+		Arguments: map[string]any{"execution_id": execID},
+	})
+	if err != nil || cancelSame == nil || cancelSame.IsError {
+		t.Fatalf("same oauth client should cancel execution: %+v %v", cancelSame, err)
+	}
+	if cancelSnap := tools.JSON(textOf(cancelSame)); cancelSnap["status"] != "cancelled" {
+		t.Fatalf("expected cancelled snapshot, got %#v", cancelSnap)
 	}
 }
 
@@ -844,5 +891,86 @@ func TestHTTPDynamicInstructionsAndWorkspaceContext(t *testing.T) {
 	init2 := sess2.InitializeResult()
 	if init2 == nil || !strings.Contains(init2.Instructions, "Updated live desc") || strings.Contains(init2.Instructions, "Initial live desc") {
 		t.Fatalf("expected refreshed initialize instructions, got: %+v", init2)
+	}
+}
+
+func TestGatherMemoryOutlineAndPlanEndToEnd(t *testing.T) {
+	root := t.TempDir()
+	fileA := filepath.Join(root, "alpha.go")
+	fileB := filepath.Join(root, "beta.go")
+	if err := os.WriteFile(fileA, []byte("package demo\n\nfunc Alpha() string { return \"needle\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, []byte("package demo\n\nfunc Beta() int { return 42 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := runtime.New(2000, root)
+	defer rt.KillAll()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	mcpServer := New(rt, true, "", 0)
+	go func() { _ = mcpServer.Run(ctx, serverTransport) }()
+	client := mcp.NewClient(&mcp.Implementation{Name: "e2e", Version: "0"}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	// 1. Call execute with gather([code_outline, grep_search]) + mem.set
+	code := fmt.Sprintf(`
+res = await gather([
+    tools.code_outline({"Path": %q}),
+    tools.grep_search({"Path": %q, "Query": "needle"}),
+])
+mem.set("evidence", {"outline": res[0]["text"], "grep": res[1]["text"]})
+return {"keys": mem.keys(), "ok": (not res[0]["isError"]) and (not res[1]["isError"])}
+`, root, root)
+	execRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "execute",
+		Arguments: map[string]any{"code": code},
+	})
+	if err != nil || execRes == nil || execRes.IsError {
+		t.Fatalf("execute failed: %+v %v", execRes, err)
+	}
+	snap := tools.JSON(textOf(execRes))
+	if snap["status"] != "completed" {
+		t.Fatalf("execute snap: %#v", snap)
+	}
+
+	// 2. Read cached evidence back via session_memory tool
+	memRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "session_memory",
+		Arguments: map[string]any{"Action": "get", "Key": "evidence"},
+	})
+	if err != nil || memRes == nil || memRes.IsError {
+		t.Fatalf("session_memory get failed: %+v %v", memRes, err)
+	}
+	memText := textOf(memRes)
+	if !strings.Contains(memText, "func Alpha() string") || !strings.Contains(memText, "needle") {
+		t.Fatalf("unexpected session_memory evidence: %s", memText)
+	}
+
+	// 3. Record staged plan via manage_plan
+	planRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "manage_plan",
+		Arguments: map[string]any{
+			"Action": "set",
+			"Goal":   "Verify demo package",
+			"Steps": []map[string]any{
+				{"Title": "Scan symbols", "Status": "done"},
+				{"Title": "Run checks", "Status": "in_progress"},
+			},
+			"Findings": []string{"Alpha returns needle"},
+		},
+	})
+	if err != nil || planRes == nil || planRes.IsError {
+		t.Fatalf("manage_plan set failed: %+v %v", planRes, err)
+	}
+	if !strings.Contains(textOf(planRes), "Alpha returns needle") {
+		t.Fatalf("unexpected plan result: %s", textOf(planRes))
 	}
 }

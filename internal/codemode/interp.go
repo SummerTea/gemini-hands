@@ -71,6 +71,16 @@ func Exec(code string, call func(name string, args map[string]any) (map[string]a
 
 // ExecLogged is Exec plus the print() log hook used by the worker.
 func ExecLogged(code string, call func(name string, args map[string]any) (map[string]any, error), log func(string)) (any, error) {
+	return ExecWithHost(code, call, nil, log)
+}
+
+// ExecWithHost runs a restricted Python body with tool, session memory, and log hooks.
+func ExecWithHost(
+	code string,
+	call func(name string, args map[string]any) (map[string]any, error),
+	mem func(op, key, rawJSON string) (string, bool, error),
+	log func(string),
+) (any, error) {
 	if err := Validate(code); err != nil {
 		return nil, err
 	}
@@ -78,7 +88,7 @@ func ExecLogged(code string, call func(name string, args map[string]any) (map[st
 	if err != nil {
 		return nil, err
 	}
-	result, err := evalProgram(body, host{call: call, log: log})
+	result, err := evalProgram(body, host{call: call, mem: mem, log: log})
 	if err != nil {
 		return nil, err
 	}

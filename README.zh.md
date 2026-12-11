@@ -23,6 +23,7 @@
 - 工具名和 PascalCase 参数沿用 Antigravity / 原版 agy（`Path`、`CommandLine`、`Confirm`）
 - HTTP 提供 Streamable MCP（`/mcp`）和 OAuth；本机子进程可用 `stdio`，不必先配置
 - 同一台机器只跑一份 HTTP。本机支持时，`run_command` 走操作系统沙箱（macOS Seatbelt 或 Linux bubblewrap）。没有沙箱时，破坏性命令默认拒绝，直到 `Confirm`。会话会认领写过的路径
+- 零外部大模型 Key 的上下文减负与并发编排：内置确定性代码大纲 `code_outline`、纯 Go Code Mode（`execute` 支持 `await gather(...)` 并发扇出），以及服务端会话缓存 `session_memory`（`mem.*`）与计划检查点 `manage_plan`
 - 界面语言默认 **English**；设置页或 `language=zh` 可改成中文
 
 ## 目录
@@ -343,11 +344,14 @@ gemini-hands init --connect public --public-url https://space.example.com --port
 | `list_dir` | 列目录 |
 | `grep_search` | 搜文件内容，可正则、可忽略大小写 |
 | `find_by_name` | 按 glob 找文件名，例如 `*.go` |
+| `code_outline` | 零 LLM 确定性代码结构大纲（Go AST + Python、TS/JS、Rust、C/C++/Java/Kotlin/C#/Swift、Ruby、PHP、Shell 与 Markdown 标题及行号范围），无需读完整文件即可定位（支持 `MaxDepth`、`MaxFiles`、`IncludePrivate`） |
 | `run_command` | 在工作目录跑 zsh（无 zsh 时回退 `/bin/sh`），沙箱开启时包在操作系统沙箱里。Windows 上使用 `cmd.exe /C`，没有沙箱。非守护进程会先等；超时返回 task id |
 | `manage_task` | `list` / `status` / `send_input` / `kill` 后台命令 |
-| `execute` | Code Mode：在内置纯 Go worker 里调用 `await tools.read_file({"Path": "…"})` |
+| `execute` | Code Mode：在内置独立纯 Go worker 里调用 `await tools.*`、`await gather([...])`（单脚本最高 8 路并发工具调用）及 `mem.set` / `mem.get` / `mem.has` / `mem.delete` / `mem.keys` / `mem.clear`（服务端会话草稿区） |
 | `poll_execution` | 等还在跑的 `execute` |
 | `cancel_execution` | 取消 `execute` |
+| `session_memory` | `get` / `set` / `delete` / `list` / `clear` 服务端内存草稿区（`Key`、`Value`，支持 JSON 或纯文本，单作用域上限 64 个键 / 单值 256 KB / 总计 2 MB），与 `execute` 内的 `mem.*` 互通 |
+| `manage_plan` | `set` / `get` / `clear` 会话级分阶段计划（`Goal`、带 `pending`/`in_progress`/`done`/`skipped`/`failed` 状态的 `Steps` 及持久化关键结论 `Findings`，各最多 25 条），实时显示在 `/web` 审计页 |
 | `workspace_context` | 返回工作区实时上下文 JSON：工作区根路径、内联的 `AGENTS.md` / `CLAUDE.md` 正文（单文件上限 16 KB，超出带 `truncated`），以及最新 `.agents/skills/*/SKILL.md` 索引（不含技能正文），整包控制在 56 KB 内。会话连接时优先调用，避免依赖客户端缓存 |
 | `list_skills` | 返回工作区技能索引 JSON：每个 `.agents/skills/*/SKILL.md` 的名字、一行描述和绝对路径，以及存在的 `AGENTS.md` / `CLAUDE.md`。不含文件正文。JSON 控制在 56 KB 内，装不下的技能计入 `omitted` |
 | `server_info` | 当前接法和 MCP 地址，并带 `sandbox`（`seatbelt`、`bwrap` 或 `none`）。不读文件 |
@@ -364,7 +368,7 @@ gemini-hands init --connect public --public-url https://space.example.com --port
 
 **等待。** 非守护命令在服务端等到结束，最长约 `holdMs`（默认 45 秒）。超时返回 task id，再用 `manage_task` + `Action=status` + `TaskId`。
 
-**会话隔离。** 某个 Gemini 会话写过的路径会被认领。另一个会话不能写该路径或其子路径。使用 OAuth 时，同一客户端的各个会话共享认领：Gemini 每批工具调用都会新开一个 MCP 会话且不关闭旧会话，按会话认领会挡住它自己后续的编辑。因此同一 Gemini 账号下的两个对话可以写同一批文件。未使用 OAuth 时（本机连接或 stdio），认领仍按 MCP 会话隔离。
+**会话隔离。** 某个 Gemini 会话写过的路径会被认领。另一个会话不能写该路径或其子路径。使用 OAuth 时，同一客户端的各个会话共享认领：Gemini 每批工具调用都会新开一个 MCP 会话且不关闭旧会话，按会话认领会挡住它自己后续的编辑。因此同一 Gemini 账号下的两个对话可以写同一批文件。未使用 OAuth 时（本机连接或 stdio），认领仍按 MCP 会话隔离。`session_memory`（`mem.*`）、`manage_plan` 以及 Code Mode 执行句柄（`poll_execution` / `cancel_execution`）同样遵循这一作用域规则——OAuth 同客户端跨批重连时自动保持状态，本机 HTTP 或 `stdio` 下按 MCP 会话严格隔离，并在会话空闲 2 小时后自动回收。
 
 **命令沙箱。** macOS 上会先做一次短试跑探测 `sandbox-exec` 是否可用，通过后将 `run_command` 包进 Seatbelt（若宿主桌面客户端本身已在 macOS 沙箱内导致 `sandbox_apply: Operation not permitted`，则自动降级为 `sandbox: none`，避免报错中断）。Linux 上，若 `PATH` 里有 `bwrap` 且短探测成功，会包进 bubblewrap。此时 `server_info` 的 `sandbox` 为 `seatbelt`、`bwrap` 或 `none`。这不是封闭容器：
 
@@ -381,9 +385,13 @@ gemini-hands init --connect public --public-url https://space.example.com --port
 
 **审计日志。** 工具调用追加到 `~/.gemini-hands/audit.jsonl`（可用 `--audit-log` 或 `GEMINI_HANDS_AUDIT_LOG` 改路径；`off` / `none` 或 `--no-audit-log` 关闭）。每行是 JSON，字段为 `ts`、`session`、`tool`、`args`、`output`、`isError`。文件权限 `0600`。满 5 MiB 改名为 `audit.jsonl.1` 再开新文件。参数截到 500 字，输出截到 1500 字。内存里的审计页仍只留最近 200 条。
 
-**输出上限。** 单次工具回复截到 64 KB，并注明收窄查询。`workspace_context` 和 `list_skills` 的 JSON 更早截断，上限 56 KB（其中 `workspace_context` 单份约定正文最多内联 16 KB）。Code Mode 的日志不超过 8 KB，完成时的 `result` 不超过 24 KB，`error` 不超过 4 KB。结果被截会带 `truncated` 和 `truncation_note`；日志被截会带 `logs_truncated`。
+**代码大纲。** `code_outline` 以零外部 LLM 调用的确定性方式提取文件或目录树符号结构，方便模型在读取整份大文件前先定位签名与行号区间。`.go` 文件使用标准库 `go/parser` AST 提取包名、类型/结构体/接口及函数/方法签名与 `Lstart-Lend` 行号范围（存在语法错误时自动回退行扫描）；Python、TypeScript/JavaScript、Rust、C/C++/Java/Kotlin/C#/Swift、Ruby、PHP、Shell 以及 Markdown 标题（自动跳过围栏代码块）均按确定性规则提取。单文件调用默认包含私有/未导出符号（`IncludePrivate: true`），目录遍历默认只展示导出/公开符号（`IncludePrivate: false`，`MaxDepth` 默认 4 / 上限 10，`MaxFiles` 默认 80 / 上限 300，自动跳过 `.git`、`node_modules`、`vendor`、`dist`、`build`、`target`、`.next`、`.venv`、`__pycache__`，单文件上限 2 MiB），并同样受工作区与敏感路径护栏约束。
 
-**Code Mode。** 一次改很多文件用 `execute`，在内置独立 worker 里调 `tools.*`。每次 `await tools.*` 返回 `{"text": str, "isError": bool}`。单次最多 64 次工具调用、最多 6 个并发、最长运行 120 秒；禁止 `import`、私有属性访问和 `Confirm: true`。worker 是纯 Go 实现的子集解释器（不依赖 CPython，保持发布构建 `CGO_ENABLED=0`），支持允许的内置函数、推导式、`for`、`try`、f-string、`def` 和 `await tools.*`；`class`、`with`、`match`、`yield`、海象赋值和装饰器会被拒绝；`re` 使用 Go 的 RE2 引擎，不支持反向引用和环视。后台任务在两次调用之间结束时，完成通知单独成一块文本，不拼进工具的 JSON 或文件正文，避免把载荷弄坏。
+**会话内存与计划。** `session_memory`（以及 `execute` 内的 `mem.*`）为每个会话作用域提供纯服务端内存草稿区（上限 64 个键、单值 256 KB、总计 2 MB；合法 JSON 原生保真存储，`mem.get` 可保留数值类型、布尔值、列表与字典键顺序），使大规模扫描的中间数据留在服务端，仅将精简摘要回传主对话上下文。`manage_plan` 用于在长对话中锚定分阶段计划（`Goal`、最多 25 个带 `pending` / `in_progress` / `done` / `skipped` / `failed` 状态与可选 `Note` 的 `Steps`，以及最多 25 条持久化关键结论 `Findings`）。两者均只驻留服务端内存、不污染工作区文件，并实时展示在 `/web` 审计页。
+
+**输出上限。** 单次工具回复截到 64 KB，并注明收窄查询。`workspace_context` 和 `list_skills` 的 JSON 更早截断，上限 56 KB（其中 `workspace_context` 单份约定正文最多内联 16 KB）。`code_outline` 输出上限为 48 KB，超限时会在末尾注明省略的文件数量。Code Mode 的日志不超过 8 KB，完成时的 `result` 不超过 24 KB，`error` 不超过 4 KB。结果被截会带 `truncated` 和 `truncation_note`；日志被截会带 `logs_truncated`。
+
+**Code Mode。** 需要跨多文件批量探测或修改时用 `execute`，在内置独立 worker 里调 `tools.*`（支持 `read_file`、`write_file`、`edit_file`、`run_command`、`manage_task`、`list_dir`、`grep_search`、`find_by_name`、`code_outline`、`session_memory`、`manage_plan`）。每次 `await tools.*` 返回 `{"text": str, "isError": bool}`。服务端最多同时运行 6 个 `execute` worker；单次执行最多 64 次工具调用、通过 `await gather(...)` 最多 8 路并发在途工具调用、最多 256 次 `mem.*` 草稿区读写、最长运行 120 秒；禁止 `import`、私有属性访问和 `Confirm: true`。`await gather([c1, c2, ...])`（或 `await gather(c1, c2, return_exceptions=True, max_concurrency=4)`）通过多路复用 IPC 管道并行扇出 `tools.*` 与 `sleep` 调用，而用户自定义的 `async def` 协程仍在解释器单协程内顺序求值，避免数据竞争。内置 `mem` 模块（`mem.set(key, val)`、`mem.get(key, default=None)`、`mem.has(key)`、`mem.delete(key)`、`mem.keys()`、`mem.clear()`）可直接读写该会话的服务端草稿区，不占用 64 次工具调用配额。worker 是纯 Go 实现的子集解释器（不依赖 CPython，保持发布构建 `CGO_ENABLED=0`），支持允许的内置函数、推导式、`for`、`try`、f-string、`def` / `async def`、`await tools.*`、`await gather(...)` 和 `mem.*`；`class`、`with`、`match`、`yield`、海象赋值和装饰器会被拒绝；`re` 使用 Go 的 RE2 引擎，不支持反向引用和环视。后台任务在两次调用之间结束时，完成通知单独成一块文本，不拼进工具的 JSON 或文件正文，避免把载荷弄坏。
 
 **OAuth。** `local` 和 `stdio` 不要求 OAuth。远程接法启用动态客户端注册，并将客户端和令牌持久化在 `oauth.json`（`0600`）。主人密码只用于授权页。
 
@@ -401,7 +409,7 @@ gemini-hands stdio
 
 远程接法启动后：
 
-- 审计页：`https://主机名/web/`（先用主人密码登录）
+- 审计页：`https://主机名/web/`（先用主人密码登录；展示待批准的破坏性命令、支持一键停止的运行中后台命令、`manage_plan` 活跃会话计划与关键结论、`session_memory` 会话内存占用摘要，以及最近 200 条工具调用记录）
 - 图标：`https://主机名/icon.png`（还有 `/icon.svg`、`/favicon.png`）
 
 MCP `initialize` 会带上 `title` 和 `icons`。网页版 Gemini 自定义应用目前多半仍显示默认图标；文件已经按协议挂上。

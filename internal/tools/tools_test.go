@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -128,4 +130,136 @@ func bearerRequest(token string) *mcp.CallToolRequest {
 			Header: http.Header{"Authorization": []string{"Bearer " + token}},
 		},
 	}
+}
+
+func TestOutlineMemoryAndPlanToolsAndDispatch(t *testing.T) {
+	root := t.TempDir()
+	goPath := filepath.Join(root, "app.go")
+	if err := os.WriteFile(goPath, []byte("package app\n\nfunc Hello(name string) string { return name }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.New(1000, root)
+
+	// 1. code_outline via Dispatch
+	out, err := Dispatch(rt, "s1", "code_outline", map[string]any{"Path": goPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "func Hello(name string) string") {
+		t.Fatalf("unexpected outline: %s", out)
+	}
+
+	// 2. session_memory via Dispatch (JSON + plain text + isolation)
+	if _, err := Dispatch(rt, "s1", "session_memory", map[string]any{"Action": "set", "Key": "scan", "Value": `{"hits":3}`}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Dispatch(rt, "s1", "session_memory", map[string]any{"Action": "set", "Key": "note", "Value": "plain text"}); err != nil {
+		t.Fatal(err)
+	}
+	gotScan, err := Dispatch(rt, "s1", "session_memory", map[string]any{"Action": "get", "Key": "scan"})
+	if err != nil || gotScan != `{"hits":3}` {
+		t.Fatalf("gotScan=%q err=%v", gotScan, err)
+	}
+	gotNote, err := Dispatch(rt, "s1", "session_memory", map[string]any{"Action": "get", "Key": "note"})
+	if err != nil || gotNote != "plain text" {
+		t.Fatalf("gotNote=%q err=%v", gotNote, err)
+	}
+	otherScan, err := Dispatch(rt, "s2", "session_memory", map[string]any{"Action": "get", "Key": "scan"})
+	if err != nil || !strings.Contains(otherScan, "not found") {
+		t.Fatalf("memory leaked to s2: %q err=%v", otherScan, err)
+	}
+
+	// 3. manage_plan via Dispatch
+	planText, err := Dispatch(rt, "s1", "manage_plan", map[string]any{
+		"Action": "set",
+		"Goal":   "Refactor auth",
+		"Steps": []map[string]any{
+			{"Title": "Inspect routes", "Status": "done"},
+			{"Title": "Update middleware", "Status": "in_progress", "Note": "handling OAuth"},
+		},
+		"Findings": []string{"token validated in internal/oauth"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(planText, "Refactor auth") || !strings.Contains(planText, "handling OAuth") {
+		t.Fatalf("unexpected plan text: %s", planText)
+	}
+	gotPlan, err := Dispatch(rt, "s1", "manage_plan", map[string]any{"Action": "get"})
+	if err != nil || !strings.Contains(gotPlan, "token validated in internal/oauth") {
+		t.Fatalf("unexpected get plan: %q err=%v", gotPlan, err)
+	}
+	if _, err := Dispatch(rt, "s1", "manage_plan", map[string]any{"Action": "clear"}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := Dispatch(rt, "s1", "manage_plan", map[string]any{"Action": "get"})
+	if err != nil || !strings.Contains(cleared, `"active":false`) {
+		t.Fatalf("expected cleared plan, got %q err=%v", cleared, err)
+	}
+
+	// 4. OAuth same-owner sessions share memory and plan across batch reconnects.
+	rt.SetClaimOwnerLookup(func(token string) string {
+		if token == "good" {
+			return "client:gemini"
+		}
+		return ""
+	})
+	oa1 := rt.Session("oauth-batch-1", claimOwner(rt, bearerRequest("good"))).ID
+	oa2 := rt.Session("oauth-batch-2", claimOwner(rt, bearerRequest("good"))).ID
+	other := rt.Session("oauth-other", claimOwner(rt, bearerRequest("other"))).ID
+
+	if _, err := SessionMemory(rt, oa1, SessionMemoryIn{Action: "set", Key: "k", Value: `{"ok":true}`}); err != nil {
+		t.Fatal(err)
+	}
+	sharedMem, err := SessionMemory(rt, oa2, SessionMemoryIn{Action: "get", Key: "k"})
+	if err != nil || sharedMem != `{"ok":true}` {
+		t.Fatalf("same OAuth owner should share memory, got %q err=%v", sharedMem, err)
+	}
+	isolatedMem, err := SessionMemory(rt, other, SessionMemoryIn{Action: "get", Key: "k"})
+	if err != nil || !strings.Contains(isolatedMem, "not found") {
+		t.Fatalf("different OAuth owner should be isolated, got %q err=%v", isolatedMem, err)
+	}
+	if _, err := ManagePlan(rt, oa1, PlanIn{Action: "set", Goal: "Shared goal"}); err != nil {
+		t.Fatal(err)
+	}
+	sharedPlan, err := ManagePlan(rt, oa2, PlanIn{Action: "get"})
+	if err != nil || !strings.Contains(sharedPlan, "Shared goal") {
+		t.Fatalf("same OAuth owner should share plan, got %q err=%v", sharedPlan, err)
+	}
+
+	// 5. Dispatch session_memory preserves structured non-string Value (dict/list/bool).
+	if _, err := Dispatch(rt, "s1", "session_memory", map[string]any{
+		"Action": "set",
+		"Key":    "obj",
+		"Value":  map[string]any{"hits": []any{1, 2}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gotObj, err := Dispatch(rt, "s1", "session_memory", map[string]any{"Action": "get", "Key": "obj"})
+	if err != nil || gotObj != `{"hits":[1,2]}` {
+		t.Fatalf("structured session_memory dispatch got %q err=%v", gotObj, err)
+	}
+
+	// 6. Concurrent Session(..., owner) updates with SessionMemory and ManagePlan must be race-free.
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sid := "race-session"
+			rt.Session(sid, "client:gemini")
+			_, _ = SessionMemory(rt, sid, SessionMemoryIn{
+				Action: "set",
+				Key:    fmt.Sprintf("k%d", idx%4),
+				Value:  fmt.Sprintf(`{"n":%d}`, idx),
+			})
+			_, _ = ManagePlan(rt, sid, PlanIn{
+				Action: "set",
+				Goal:   "Concurrent check",
+				Steps:  []runtime.PlanStep{{Title: "Check", Status: "in_progress"}},
+			})
+		}()
+	}
+	wg.Wait()
 }

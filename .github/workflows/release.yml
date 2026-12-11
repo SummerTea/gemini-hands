@@ -150,7 +150,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          notes='Single-file Go builds for Linux (x86_64, aarch64), macOS (Apple Silicon, Intel), and Windows (x86_64). Includes OAuth, Tailscale Funnel / Cloudflare tunnels, OS sandboxing (Seatbelt / bwrap), Bubble Tea setup UI, and pure-Go Code Mode (no CPython required; no class, with, match, yield, walrus assignments, or decorators; re uses Go RE2). chmod +x the Unix files. macOS binaries are unsigned. Linux binaries are statically linked (CGO_ENABLED=0).'
+          notes='Single-file Go builds for Linux (x86_64, aarch64), macOS (Apple Silicon, Intel), and Windows (x86_64). Includes OAuth, Tailscale Funnel / Cloudflare tunnels, OS sandboxing (Seatbelt / bwrap), Bubble Tea setup UI, deterministic code_outline, manage_plan checkpoints, and pure-Go Code Mode with concurrent gather and session mem scratchpad (no CPython required; no class, with, match, yield, walrus assignments, or decorators; re uses Go RE2). chmod +x the Unix files. macOS binaries are unsigned. Linux binaries are statically linked (CGO_ENABLED=0).'
           for _ in 1 2 3 4 5; do
             if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
               break

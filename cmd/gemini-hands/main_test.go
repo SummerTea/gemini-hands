@@ -135,7 +135,7 @@ func TestHTTPMCPConfigJSON(t *testing.T) {
 func TestHelpOutputsAreComplete(t *testing.T) {
 	for _, lang := range []string{"en", "zh"} {
 		help := i18n.TLang(lang, "cli.help", nil)
-		for _, want := range []string{"stdio", "--workspace", "GEMINI_HANDS_NO_SANDBOX", "mcpServers"} {
+		for _, want := range []string{"stdio", "--workspace", "GEMINI_HANDS_NO_SANDBOX", "mcpServers", "17", "code_outline", "session_memory", "manage_plan"} {
 			if !strings.Contains(help, want) {
 				t.Fatalf("cli.help (%s) missing %q:\n%s", lang, want, help)
 			}

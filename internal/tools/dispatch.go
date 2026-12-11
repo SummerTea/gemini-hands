@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/luckfu/gemini-hands/internal/runtime"
@@ -60,6 +61,41 @@ func Dispatch(rt *runtime.Runtime, sessionID, name string, args map[string]any) 
 		return Grep(rt, GrepIn{Path: str(args["Path"]), Query: str(args["Query"]), CaseInsensitive: ci, IsRegex: re})
 	case "find_by_name":
 		return Find(rt, FindIn{Path: str(args["Path"]), Pattern: str(args["Pattern"])})
+	case "code_outline":
+		var includePriv *bool
+		if v, exists := args["IncludePrivate"]; exists && v != nil {
+			b, err := boolArg(args, "IncludePrivate")
+			if err != nil {
+				return "", err
+			}
+			includePriv = &b
+		}
+		return CodeOutline(rt, OutlineIn{
+			Path:           str(args["Path"]),
+			MaxDepth:       optInt(args, "MaxDepth"),
+			MaxFiles:       optInt(args, "MaxFiles"),
+			IncludePrivate: includePriv,
+		})
+	case "session_memory":
+		val, err := memValue(args["Value"])
+		if err != nil {
+			return "", err
+		}
+		return SessionMemory(rt, sessionID, SessionMemoryIn{
+			Action: str(args["Action"]),
+			Key:    str(args["Key"]),
+			Value:  val,
+		})
+	case "manage_plan":
+		raw, err := json.Marshal(args)
+		if err != nil {
+			return "", err
+		}
+		var in PlanIn
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return "", toolerr.Newf("invalid manage_plan arguments: %s", err.Error())
+		}
+		return ManagePlan(rt, sessionID, in)
 	case "run_command":
 		daemon, err := boolArg(args, "IsDaemon")
 		if err != nil {
@@ -102,6 +138,20 @@ func str(v any) string {
 		return s
 	}
 	return fmt.Sprint(v)
+}
+
+func memValue(v any) (string, error) {
+	if v == nil {
+		return "", nil
+	}
+	if s, ok := v.(string); ok {
+		return s, nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 func boolArg(args map[string]any, name string) (bool, error) {

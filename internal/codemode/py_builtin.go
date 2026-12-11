@@ -1,11 +1,13 @@
 package codemode
 
 import (
+	"encoding/json"
 	"math"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -41,8 +43,10 @@ func newGlobal(h host) *env {
 	}
 	e.set("print", &value{k: vBuiltin, s: "print", builtin: bPrint(h.log)})
 	e.set("sleep", &value{k: vBuiltin, s: "sleep", builtin: bSleep})
+	e.set("gather", &value{k: vBuiltin, s: "gather", builtin: bGather})
 	e.set("json", jsonModule())
 	e.set("re", reModule())
+	e.set("mem", memModule(h.mem))
 	e.set("tools", toolsModule(h.call))
 	return e
 }
@@ -805,11 +809,118 @@ func bSleep(args []*value, _ map[string]*value) (*value, error) {
 		}
 		sec, _ = num(args[0])
 	}
-	return &value{k: vCoro, coro: func() (*value, error) {
+	return &value{k: vCoro, coroSafe: true, coro: func() (*value, error) {
 		if sec > 0 {
 			time.Sleep(time.Duration(sec * float64(time.Second)))
 		}
 		return none, nil
+	}}, nil
+}
+
+const (
+	defaultGatherConcurrency = 8
+	maxGatherConcurrency     = 16
+)
+
+func bGather(args []*value, kw map[string]*value) (*value, error) {
+	returnExceptions := false
+	limit := defaultGatherConcurrency
+	for name, v := range kw {
+		switch name {
+		case "return_exceptions":
+			returnExceptions = v.truth()
+		case "max_concurrency":
+			if v.k == vBool {
+				return nil, py("TypeError", "max_concurrency must be an integer")
+			}
+			n, ok := asInt(v)
+			if !ok {
+				return nil, py("TypeError", "max_concurrency must be an integer")
+			}
+			if n < 1 {
+				return nil, py("ValueError", "max_concurrency must be a positive integer")
+			}
+			if n > maxGatherConcurrency {
+				n = maxGatherConcurrency
+			}
+			limit = int(n)
+		default:
+			return nil, py("TypeError", "gather() got an unexpected keyword argument '"+name+"'")
+		}
+	}
+	var coros []*value
+	if len(args) == 1 && args[0].k != vCoro {
+		if _, err := iterate(args[0]); err != nil {
+			return nil, py("TypeError", "gather() expects coroutines or an iterable of coroutines")
+		}
+		items, err := collect(args[0])
+		if err != nil {
+			return nil, err
+		}
+		coros = items
+	} else {
+		coros = args
+	}
+	allSafe := true
+	for _, c := range coros {
+		if c.k != vCoro || c.coro == nil {
+			return nil, py("TypeError", "gather() arguments must be awaitable coroutines")
+		}
+		if !c.coroSafe {
+			allSafe = false
+		}
+	}
+	items := append([]*value(nil), coros...)
+	return &value{k: vCoro, coroSafe: allSafe, coro: func() (*value, error) {
+		if len(items) == 0 {
+			return listVal(nil), nil
+		}
+		results := make([]*value, len(items))
+		errs := make([]error, len(items))
+
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, limit)
+		for i, c := range items {
+			if !c.coroSafe {
+				continue
+			}
+			idx := i
+			coro := c
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				results[idx], errs[idx] = coro.coro()
+			}()
+		}
+		// Run non-concurrent-safe user async functions sequentially on the interpreter goroutine.
+		for i, c := range items {
+			if c.coroSafe {
+				continue
+			}
+			results[i], errs[i] = c.coro()
+		}
+		wg.Wait()
+
+		for i, err := range errs {
+			if err == nil {
+				if results[i] == nil {
+					results[i] = none
+				}
+				continue
+			}
+			if !returnExceptions {
+				return nil, err
+			}
+			if pe, ok := err.(*pyExc); ok {
+				results[i] = &value{k: vExc, exc: pe, s: pe.typ}
+			} else {
+				pe := py("RuntimeError", err.Error())
+				results[i] = &value{k: vExc, exc: pe, s: pe.typ}
+			}
+		}
+		return listVal(results), nil
 	}}, nil
 }
 
@@ -1162,8 +1273,160 @@ func patMethod(v *value, name string) (*value, error) {
 	}
 }
 
+func memModule(fn func(op, key, rawJSON string) (string, bool, error)) *value {
+	if fn == nil {
+		local := map[string]string{}
+		fn = func(op, key, rawJSON string) (string, bool, error) {
+			key = strings.TrimSpace(key)
+			switch op {
+			case "set":
+				if key == "" {
+					return "", false, py("ValueError", "Key is required")
+				}
+				local[key] = rawJSON
+				return "", true, nil
+			case "get":
+				if key == "" {
+					return "", false, nil
+				}
+				v, ok := local[key]
+				return v, ok, nil
+			case "has":
+				if key == "" {
+					return "", false, nil
+				}
+				_, ok := local[key]
+				return "", ok, nil
+			case "delete":
+				if key == "" {
+					return "", false, nil
+				}
+				_, ok := local[key]
+				delete(local, key)
+				return "", ok, nil
+			case "keys":
+				ks := make([]string, 0, len(local))
+				for k := range local {
+					ks = append(ks, k)
+				}
+				sort.Strings(ks)
+				b, _ := json.Marshal(ks)
+				return string(b), true, nil
+			case "clear":
+				n := len(local)
+				local = map[string]string{}
+				return strconv.Itoa(n), true, nil
+			default:
+				return "", false, py("ValueError", "unknown mem op: "+op)
+			}
+		}
+	}
+	return &value{k: vModule, s: "mem", attr: func(name string) (*value, error) {
+		if strings.HasPrefix(name, "_") {
+			return nil, py("AttributeError", "access to private attribute '"+name+"' is not allowed in execute")
+		}
+		switch name {
+		case "set":
+			return &value{k: vBuiltin, s: "set", builtin: func(args []*value, _ map[string]*value) (*value, error) {
+				if err := need(args, 2, "mem.set"); err != nil {
+					return nil, err
+				}
+				if args[0].k != vStr {
+					return nil, py("TypeError", "mem.set() key must be str")
+				}
+				raw, err := dumpJSON(args[1])
+				if err != nil {
+					return nil, err
+				}
+				if _, _, err := fn("set", args[0].s, raw); err != nil {
+					return nil, py("RuntimeError", err.Error())
+				}
+				return none, nil
+			}}, nil
+		case "get":
+			return &value{k: vBuiltin, s: "get", builtin: func(args []*value, _ map[string]*value) (*value, error) {
+				if err := need(args, 1, "mem.get"); err != nil {
+					return nil, err
+				}
+				if args[0].k != vStr {
+					return nil, py("TypeError", "mem.get() key must be str")
+				}
+				def := none
+				if len(args) > 1 {
+					def = args[1]
+				}
+				raw, ok, err := fn("get", args[0].s, "")
+				if err != nil {
+					return nil, py("RuntimeError", err.Error())
+				}
+				if !ok {
+					return def, nil
+				}
+				return loadJSON(raw)
+			}}, nil
+		case "has":
+			return &value{k: vBuiltin, s: "has", builtin: func(args []*value, _ map[string]*value) (*value, error) {
+				if err := need(args, 1, "mem.has"); err != nil {
+					return nil, err
+				}
+				if args[0].k != vStr {
+					return nil, py("TypeError", "mem.has() key must be str")
+				}
+				_, ok, err := fn("has", args[0].s, "")
+				if err != nil {
+					return nil, py("RuntimeError", err.Error())
+				}
+				return boolVal(ok), nil
+			}}, nil
+		case "delete":
+			return &value{k: vBuiltin, s: "delete", builtin: func(args []*value, _ map[string]*value) (*value, error) {
+				if err := need(args, 1, "mem.delete"); err != nil {
+					return nil, err
+				}
+				if args[0].k != vStr {
+					return nil, py("TypeError", "mem.delete() key must be str")
+				}
+				_, ok, err := fn("delete", args[0].s, "")
+				if err != nil {
+					return nil, py("RuntimeError", err.Error())
+				}
+				return boolVal(ok), nil
+			}}, nil
+		case "keys":
+			return &value{k: vBuiltin, s: "keys", builtin: func(args []*value, _ map[string]*value) (*value, error) {
+				raw, _, err := fn("keys", "", "")
+				if err != nil {
+					return nil, py("RuntimeError", err.Error())
+				}
+				var ks []string
+				if raw != "" {
+					if err := json.Unmarshal([]byte(raw), &ks); err != nil {
+						return nil, py("ValueError", err.Error())
+					}
+				}
+				items := make([]*value, len(ks))
+				for i, k := range ks {
+					items[i] = strVal(k)
+				}
+				return listVal(items), nil
+			}}, nil
+		case "clear":
+			return &value{k: vBuiltin, s: "clear", builtin: func(args []*value, _ map[string]*value) (*value, error) {
+				raw, _, err := fn("clear", "", "")
+				if err != nil {
+					return nil, py("RuntimeError", err.Error())
+				}
+				n, _ := strconv.Atoi(raw)
+				return intVal(int64(n)), nil
+			}}, nil
+		default:
+			return nil, py("AttributeError", "module 'mem' has no attribute '"+name+"'")
+		}
+	}}
+}
+
 func toolsModule(call func(string, map[string]any) (map[string]any, error)) *value {
-	names := []string{"read_file", "write_file", "edit_file", "run_command", "manage_task", "list_dir", "grep_search", "find_by_name"}
+	names := []string{"read_file", "write_file", "edit_file", "run_command", "manage_task", "list_dir", "grep_search", "find_by_name", "code_outline", "session_memory", "manage_plan"}
 	return &value{k: vModule, s: "tools", attr: func(name string) (*value, error) {
 		if strings.HasPrefix(name, "_") {
 			return nil, py("AttributeError", "access to private attribute '"+name+"' is not allowed in execute")
@@ -1178,7 +1441,7 @@ func toolsModule(call func(string, map[string]any) (map[string]any, error)) *val
 					return nil, py("TypeError", "tool arguments must be a dict")
 				}
 				raw := args[0].goMap()
-				return &value{k: vCoro, coro: func() (*value, error) {
+				return &value{k: vCoro, coroSafe: true, coro: func() (*value, error) {
 					if call == nil {
 						return nil, py("RuntimeError", "no tool host")
 					}
