@@ -219,6 +219,12 @@ func TestMCPReadAndWrite(t *testing.T) {
 			t.Fatalf("%s description should guide workspace-first usage, got %q", name, desc)
 		}
 	}
+	if !strings.Contains(byName["write_file"].Description, "Prefer edit_file") {
+		t.Fatalf("write_file description should prefer edit_file for updates, got %q", byName["write_file"].Description)
+	}
+	if !strings.Contains(byName["edit_file"].Description, "write_file") {
+		t.Fatalf("edit_file description should mention preferring it over write_file, got %q", byName["edit_file"].Description)
+	}
 	mtRaw, err := json.Marshal(byName["manage_task"].InputSchema)
 	if err != nil {
 		t.Fatal(err)

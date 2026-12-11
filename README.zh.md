@@ -274,7 +274,7 @@ gemini-hands init            用参数写一整份配置（需要 --connect）
 
 `config.json` 已经存在时，`gemini-hands serve` 直接启动，不打开设置界面。单独的 `gemini-hands` 或 `gemini-hands serve --setup` 才会打开。
 
-`stdio` 和 `serve` 还可加 `--workspace`、`--hold-ms`、`--audit-log`（或 `--no-audit-log`）、`--no-sandbox`、`--sandbox-ro` 和 `--yolo`。`serve` 还可加 `--port` 和 `--listen-host`。`gemini-hands stdio --help` 和 `gemini-hands serve --help` 会列出这些参数。`--no-sandbox` 和 `GEMINI_HANDS_NO_SANDBOX=1` 关掉操作系统沙箱，改回 Confirm / 拒绝拦截。`--yolo`（或 `GEMINI_HANDS_YOLO=1`）默认不开启，显式开启后可免除客户端 `destructiveHint` 弹窗、本地 `Confirm` 拦截和远端 `/web` 命令审批，同时保留操作系统沙箱与工作区路径限制。
+`stdio` 和 `serve` 还可加 `--workspace`、`--hold-ms`、`--audit-log`（或 `--no-audit-log`）、`--no-sandbox`、`--sandbox-ro` 和 `--yolo`。`serve` 还可加 `--port` 和 `--listen-host`。`gemini-hands stdio --help` 和 `gemini-hands serve --help` 会列出这些参数。`--no-sandbox` 和 `GEMINI_HANDS_NO_SANDBOX=1` 关掉操作系统沙箱，改回 Confirm / 拒绝拦截。`--yolo`（或 `GEMINI_HANDS_YOLO=1`）默认不开启，显式开启后可免除客户端 `destructiveHint` 弹窗、本地 `Confirm` 拦截和远端 `/web` 命令审批，同时保留操作系统沙箱与工作区路径限制。需要注意，MCP 的 ToolAnnotations 仅作为给客户端的参考提示，宿主客户端或其云端安全审查仍可能对个别高影响调用（如整文件覆盖）弹出一次性确认。
 
 ```bash
 gemini-hands setup

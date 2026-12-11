@@ -274,7 +274,7 @@ gemini-hands init            Write a full config from flags (needs --connect)
 
 When `config.json` already exists, `gemini-hands serve` starts the server and skips the setup UI. A bare `gemini-hands` or `gemini-hands serve --setup` opens it.
 
-`stdio` and `serve` also take `--workspace`, `--hold-ms`, `--audit-log` (or `--no-audit-log`), `--no-sandbox`, `--sandbox-ro`, and `--yolo`. `serve` also takes `--port` and `--listen-host`. `gemini-hands stdio --help` and `gemini-hands serve --help` print those flags. `--no-sandbox` and `GEMINI_HANDS_NO_SANDBOX=1` turn the OS sandbox off and put the Confirm / Refuse guard back in charge. `--yolo` (or `GEMINI_HANDS_YOLO=1`) is opt-in and disables client `destructiveHint` prompts as well as local `Confirm` and remote `/web` approval guards while keeping the OS sandbox and workspace path confinement active.
+`stdio` and `serve` also take `--workspace`, `--hold-ms`, `--audit-log` (or `--no-audit-log`), `--no-sandbox`, `--sandbox-ro`, and `--yolo`. `serve` also takes `--port` and `--listen-host`. `gemini-hands stdio --help` and `gemini-hands serve --help` print those flags. `--no-sandbox` and `GEMINI_HANDS_NO_SANDBOX=1` turn the OS sandbox off and put the Confirm / Refuse guard back in charge. `--yolo` (or `GEMINI_HANDS_YOLO=1`) is opt-in and disables client `destructiveHint` prompts as well as local `Confirm` and remote `/web` approval guards while keeping the OS sandbox and workspace path confinement active. Note that MCP ToolAnnotations are advisory hints, so host clients or their cloud safety checks may still ask for one-off confirmation on individual high-impact calls (such as full-file overwrites).
 
 ```bash
 gemini-hands setup

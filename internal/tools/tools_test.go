@@ -68,6 +68,10 @@ func TestGuideTextModes(t *testing.T) {
 			t.Fatalf("static none guide must not embed host paths: %s", got)
 		}
 	}
+	noneGuide := guideText("none")
+	if !strings.Contains(noneGuide, "Prefer edit_file") || !strings.Contains(noneGuide, "Use write_file mainly for creating new files") {
+		t.Fatalf("expected edit_file preference guidance in guide: %s", noneGuide)
+	}
 }
 
 func TestClaimOwnerFromBearerToken(t *testing.T) {
@@ -121,6 +125,31 @@ func TestClaimOwnerFromBearerToken(t *testing.T) {
 	local := rt.Session("session-four")
 	if _, err := WriteFile(rt, local.ID, WriteFileIn{Path: path, Content: "d", Overwrite: true}); err == nil || !strings.Contains(err.Error(), "claimed") {
 		t.Fatalf("session without an owner should be blocked, got %v", err)
+	}
+}
+
+func TestRecordCallPreservesWriteFileFlagsBeforeContent(t *testing.T) {
+	rt := runtime.New(1000, t.TempDir())
+	recordCall(rt, "s1", "write_file", WriteFileIn{
+		Path:      "/work/progress.md",
+		Overwrite: true,
+		Content:   strings.Repeat("a", 1000),
+	}, "Wrote", nil)
+	recordCall(rt, "s1", "write_file", WriteFileIn{
+		Path:    "/work/log.md",
+		Append:  true,
+		Content: strings.Repeat("b", 1000),
+	}, "Wrote", nil)
+
+	act := rt.Activity()
+	if len(act) != 2 {
+		t.Fatalf("expected 2 activity entries, got %d", len(act))
+	}
+	if !strings.Contains(act[0].Args, `"Overwrite":true`) {
+		t.Fatalf("expected Overwrite:true to survive arg clipping, got %q", act[0].Args)
+	}
+	if !strings.Contains(act[1].Args, `"Append":true`) {
+		t.Fatalf("expected Append:true to survive arg clipping, got %q", act[1].Args)
 	}
 }
 

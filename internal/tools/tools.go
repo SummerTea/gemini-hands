@@ -28,9 +28,9 @@ When starting a session or task with this MCP server, call workspace_context fir
 
 Pass absolute paths inside the configured workspace directory (see the workspace root path below); file and search tools are confined to that workspace and deny sensitive credential paths. run_command starts in the configured workspace.
 
-Prefer code_outline, list_dir, grep_search, and find_by_name for looking around, read_file/edit_file/write_file for inspecting and modifying code, and run_command for tests, builds, and git. Use code_outline before reading many whole files to get symbol signatures and line ranges.
+Prefer code_outline, list_dir, grep_search, and find_by_name for looking around, read_file/edit_file/write_file for inspecting and modifying files, and run_command for tests, builds, and git. Use code_outline before reading many whole files to get symbol signatures and line ranges.
 
-read_file returns 1-based line numbers for text files and inline image content for PNG/JPEG/GIF/WebP images up to 5 MB. edit_file requires Target to match exactly once unless ReplaceAll is true.
+read_file returns 1-based line numbers for text files and inline image content for PNG/JPEG/GIF/WebP images up to 5 MB. Prefer edit_file when updating any existing file (code, docs, or configs); edit_file requires Target to match exactly once unless ReplaceAll is true. Use write_file mainly for creating new files, and only use Overwrite when intentionally replacing an entire file.
 
 Non-daemon commands wait on the server before returning. If a command comes back with a task id, call manage_task with Action "status" and that TaskId; the server waits again until it finishes or the hold expires.
 
@@ -95,9 +95,9 @@ type ReadFileIn struct {
 
 type WriteFileIn struct {
 	Path      string `json:"Path"`
-	Content   string `json:"Content"`
 	Overwrite bool   `json:"Overwrite,omitempty"`
 	Append    bool   `json:"Append,omitempty"`
+	Content   string `json:"Content"`
 }
 
 type EditFileIn struct {
@@ -162,7 +162,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "write_file",
-		Description: "Create or replace a regular file directly inside the owner's local project workspace. Prefer this over printing full files or writing to a temporary sandbox. Parent directories are created; set Overwrite or Append when the file exists.",
+		Description: "Create a new regular file (or replace/append to one when necessary) directly inside the owner's local project workspace. Prefer edit_file for updating existing files (code, docs, or configs) instead of full-file overwrites. Parent directories are created; set Overwrite or Append when the file exists.",
 		Annotations: toolWriteHints(rt, "Write File", false, false),
 		InputSchema: schema([]string{"Path", "Content"},
 			prop{"Path", "string", "Absolute path of the file inside the workspace."},
@@ -181,7 +181,7 @@ func Mount(server *mcp.Server, rt *runtime.Runtime, serverInfo func() string) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "edit_file",
-		Description: "Edit an existing file directly inside the owner's local project workspace by replacing exact Target text. Prefer this for targeted code changes inside the project directory. Target must match exactly once unless ReplaceAll is true.",
+		Description: "Edit an existing file directly inside the owner's local project workspace by replacing exact Target text. Prefer this over write_file(Overwrite: true) when updating any existing file (code, docs, or configs) inside the project directory. Target must match exactly once unless ReplaceAll is true.",
 		Annotations: toolWriteHints(rt, "Edit File", false, false),
 		InputSchema: schema([]string{"Path", "Target", "Replacement"},
 			prop{"Path", "string", "Absolute path of the file inside the workspace."},
